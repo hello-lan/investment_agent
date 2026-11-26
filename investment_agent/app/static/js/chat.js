@@ -34,11 +34,18 @@ let _chatFileLoadedPaths = Object.create(null);
 let _chatFileActiveRow = null;
 let _chatFileCount = 0;
 const FILE_VIEW_KEY = 'chatFileViewMode';
+const FILE_FOCUS_KEY = 'chatFileFocusMode';
+const STOCK_CODE_SEG_RE = /^\d{6}$/;
 let _chatFileViewMode = 'list'; // list | icons
 let _chatFileRootNodes = [];
 let _chatFileIconPath = '';
 let _chatFileIconNodes = [];
 let _chatFileActivePath = '';
+let _chatFileFocusMode = false;
+let _chatFileFocusCodes = [];
+let _chatFileFocusGroups = [];
+let _chatFileFocusTimer = null;
+let _chatFileFocusSeq = 0;
 
 function escapeHtml(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 
@@ -1149,6 +1156,7 @@ async function loadSession(sid){
     updateStats();
     setRunning(false);
     setUserMsgCount(_countUserMessages(data.messages));
+    _scheduleChatFileFocusRefresh();
   } catch(e) {
     console.error('loadSession', e);
     setUserMsgCount(0);
@@ -1181,6 +1189,7 @@ function newSession(){
   setUserMsgCount(0);
   setRunning(false);
   _setActiveSession(null);
+  _scheduleChatFileFocusRefresh();
 }
 
 /* ====== Chat ====== */
@@ -1907,6 +1916,7 @@ function _handleStreamEvent(ev, state){
       delegateId: ev.delegate_id || null,
     });
     s.pendingTool = null;
+    _scheduleChatFileFocusRefresh();
   } else if (ev.type === 'slow_think'){
     const b = _ensureBlock(s, setState);
     const spin = b.bodyEl.querySelector('.thinking-inline');
@@ -1944,6 +1954,7 @@ function _handleStreamEvent(ev, state){
       error: isError,
       delegateId: ev.delegate_id || null,
     });
+    _scheduleChatFileFocusRefresh();
   } else if (ev.type === 'plan_ready'){
     _renderPlanCard(_ensureBlock(s, setState), ev);
   } else if (ev.type === 'done'){
@@ -1960,6 +1971,7 @@ function _handleStreamEvent(ev, state){
     totalOutputTokens += (ev.usage?.output_tokens || 0);
     updateStats(); finishStream();
     maybeGenerateSessionTitle(currentSessionId);
+    _scheduleChatFileFocusRefresh();
   } else if (ev.type === 'interrupted'){
     _finalizeAssistantRender(s);
     removeThinking();
@@ -4131,6 +4143,325 @@ function _saveFileViewMode(mode){
   try { localStorage.setItem(FILE_VIEW_KEY, mode); } catch (_) {}
 }
 
+function _readFileFocusMode(){
+  try {
+    return localStorage.getItem(FILE_FOCUS_KEY) === '1';
+  } catch (_) {
+    return false;
+  }
+}
+
+function _saveFileFocusMode(on){
+  try { localStorage.setItem(FILE_FOCUS_KEY, on ? '1' : '0'); } catch (_) {}
+}
+
+function _extractRecentStockCodes(maxCodes){
+  const max = Math.max(1, Number(maxCodes) || 2);
+  const root = document.getElementById('messages');
+  const text = root ? (root.innerText || root.textContent || '') : '';
+  if (!text || !/data[/\\]/i.test(text)) return [];
+  const lastAt = Object.create(null);
+  DATA_PATH_RE.lastIndex = 0;
+  let match;
+  while ((match = DATA_PATH_RE.exec(text)) !== null) {
+    let raw = match[0].replace(/[.,;:!?，。；：！？、）)】》」』]+$/u, '');
+    raw = raw.replace(/\\/g, '/');
+    const parts = raw.split('/').filter(Boolean);
+    for (let i = 0; i < parts.length; i++) {
+      if (!STOCK_CODE_SEG_RE.test(parts[i])) continue;
+      lastAt[parts[i]] = match.index + match[0].length;
+    }
+  }
+  return Object.keys(lastAt)
+    .sort(function(a, b){ return lastAt[b] - lastAt[a]; })
+    .slice(0, max);
+}
+
+function _scheduleChatFileFocusRefresh(){
+  if (!_chatFileFocusMode) return;
+  if (_chatFileFocusTimer) clearTimeout(_chatFileFocusTimer);
+  _chatFileFocusTimer = setTimeout(function(){
+    _chatFileFocusTimer = null;
+    _refreshChatFileFocusView();
+  }, 400);
+}
+
+function _focusFolderPaths(groups){
+  const paths = Object.create(null);
+  (groups || []).forEach(function(g){
+    (g.folders || []).forEach(function(f){
+      if (f && f.path) paths[f.path] = true;
+    });
+  });
+  return paths;
+}
+
+function _createChatFileFocusDirRow(folder, code){
+  const path = folder.path || '';
+  const parent = folder.parent || '';
+  const labelPath = parent ? (parent + '/' + (folder.name || '')) : (folder.name || path);
+  const node = {
+    name: labelPath,
+    path: path,
+    type: 'dir',
+    hasChildren: !!(folder.hasChildren || (folder.children && folder.children.length)),
+    ext: '',
+  };
+  const div = _createChatFileRow(node, 0);
+  const row = div.querySelector('.tree-row');
+  if (row) {
+    row.classList.add('tree-focus-row');
+    const nameEl = row.querySelector('.name');
+    if (nameEl) {
+      nameEl.textContent = '';
+      const badge = document.createElement('span');
+      badge.className = 'tree-focus-code';
+      badge.textContent = code || folder.name || '';
+      nameEl.appendChild(badge);
+      nameEl.appendChild(document.createTextNode(labelPath));
+      nameEl.title = 'data/' + path;
+    }
+  }
+  const childrenEl = div.querySelector('.tree-children');
+  const arrow = div.querySelector('.arrow');
+  const loadingEl = div.querySelector('.tree-loading');
+  const kids = folder.children || [];
+  if (childrenEl && kids.length) {
+    if (loadingEl) loadingEl.style.display = 'none';
+    kids.forEach(function(child){
+      childrenEl.appendChild(_createChatFileRow(child, 1));
+      if (child.type === 'file') _chatFileCount += 1;
+    });
+    _chatFileLoadedPaths[path] = true;
+    childrenEl.classList.add('open');
+    if (arrow) arrow.classList.add('open');
+  } else if (childrenEl && arrow && node.hasChildren) {
+    // keep collapsed until user opens; mark not loaded
+  } else if (arrow && kids.length === 0) {
+    arrow.textContent = '';
+  }
+  return div;
+}
+
+function _createChatFileFocusIconItem(folder, code){
+  const path = folder.path || '';
+  const parent = folder.parent || '';
+  const labelPath = parent ? (parent + '/' + (folder.name || '')) : (folder.name || path);
+  const node = {
+    name: labelPath,
+    path: path,
+    type: 'dir',
+    hasChildren: !!(folder.hasChildren || (folder.children && folder.children.length)),
+  };
+  const btn = _createChatFileIconItem(node);
+  btn.classList.add('file-focus-item');
+  btn.title = 'data/' + path;
+  const badge = document.createElement('span');
+  badge.className = 'file-focus-badge';
+  badge.textContent = code || folder.name || '';
+  btn.insertBefore(badge, btn.firstChild);
+  return btn;
+}
+
+function _renderChatFileFocusListView(groups, rootNodes){
+  const tree = document.getElementById('chatFileTree');
+  if (!tree) return;
+  tree.innerHTML = '';
+  _chatFileActiveRow = null;
+  _chatFileCount = 0;
+  const focusPaths = _focusFolderPaths(groups);
+  let focusCount = 0;
+  (groups || []).forEach(function(g){
+    (g.folders || []).forEach(function(folder){
+      tree.appendChild(_createChatFileFocusDirRow(folder, g.code));
+      focusCount += 1;
+    });
+  });
+  const others = (rootNodes || []).filter(function(n){
+    return !(n && n.path && focusPaths[n.path]);
+  });
+  if (focusCount && others.length) {
+    const sep = document.createElement('div');
+    sep.className = 'files-focus-sep';
+    sep.textContent = '其他';
+    tree.appendChild(sep);
+  }
+  others.forEach(function(node){
+    tree.appendChild(_createChatFileRow(node, 0));
+    if (node.type === 'file') _chatFileCount += 1;
+  });
+  if (!focusCount && !others.length) {
+    tree.innerHTML = '<div class="files-empty">暂无文件</div>';
+  }
+  _updateChatFileCount();
+  _updateFilesViewChrome();
+  if (_chatFileActivePath) _syncChatFileTreeActive(_chatFileActivePath, 'file');
+}
+
+function _renderChatFileFocusIconRoot(groups, rootNodes){
+  const tree = document.getElementById('chatFileTree');
+  if (!tree) return;
+  tree.innerHTML = '';
+  _chatFileActiveRow = null;
+  _chatFileIconPath = '';
+  const focusPaths = _focusFolderPaths(groups);
+  const items = [];
+  (groups || []).forEach(function(g){
+    (g.folders || []).forEach(function(folder){
+      items.push({ kind: 'focus', folder: folder, code: g.code });
+    });
+  });
+  const others = (rootNodes || []).filter(function(n){
+    return !(n && n.path && focusPaths[n.path]);
+  });
+  if (!items.length && !others.length) {
+    tree.innerHTML = '<div class="files-empty">该目录为空</div>';
+    _recountVisibleFiles([]);
+    _updateFilesViewChrome();
+    return;
+  }
+  items.forEach(function(it){
+    tree.appendChild(_createChatFileFocusIconItem(it.folder, it.code));
+  });
+  if (items.length && others.length) {
+    const sep = document.createElement('div');
+    sep.className = 'files-focus-sep';
+    sep.style.gridColumn = '1 / -1';
+    sep.textContent = '其他';
+    tree.appendChild(sep);
+  }
+  others.forEach(function(node){
+    tree.appendChild(_createChatFileIconItem(node));
+  });
+  _chatFileIconNodes = items.map(function(it){
+    return {
+      name: (it.folder.parent ? it.folder.parent + '/' : '') + (it.folder.name || ''),
+      path: it.folder.path,
+      type: 'dir',
+      hasChildren: !!(it.folder.hasChildren || (it.folder.children && it.folder.children.length)),
+    };
+  }).concat(others);
+  let count = 0;
+  items.forEach(function(it){
+    (it.folder.children || []).forEach(function(c){
+      if (c.type === 'file') count += 1;
+    });
+  });
+  others.forEach(function(n){
+    if (n.type === 'file') count += 1;
+  });
+  _chatFileCount = count;
+  _updateChatFileCount();
+  _updateFilesViewChrome();
+  if (_chatFileActivePath) _syncChatFileTreeActive(_chatFileActivePath, 'file');
+}
+
+function _applyChatFileFocusRender(){
+  if (_chatFileViewMode === 'icons') {
+    if (_chatFileIconPath) {
+      // deep navigation stays on current icon path; only refresh root when at focus root
+      _updateFilesViewChrome();
+      return;
+    }
+    _renderChatFileFocusIconRoot(_chatFileFocusGroups, _chatFileRootNodes);
+  } else {
+    _renderChatFileFocusListView(_chatFileFocusGroups, _chatFileRootNodes);
+  }
+}
+
+function _refreshChatFileFocusView(){
+  if (!_chatFileFocusMode) return;
+  const tree = document.getElementById('chatFileTree');
+  if (!tree) return;
+  const codes = _extractRecentStockCodes(2);
+  _chatFileFocusCodes = codes;
+  const seq = ++_chatFileFocusSeq;
+
+  if (!codes.length) {
+    fetch('/api/files/children')
+      .then(function(res){
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function(data){
+        if (seq !== _chatFileFocusSeq || !_chatFileFocusMode) return;
+        _chatFileFocusGroups = [];
+        _chatFileRootNodes = data || [];
+        _chatFileLoadedPaths = Object.create(null);
+        if (_chatFileViewMode === 'icons' && _chatFileIconPath) {
+          _openChatFileIconDir(_chatFileIconPath, '');
+        } else {
+          _renderChatFileTree(_chatFileRootNodes);
+        }
+      })
+      .catch(function(err){
+        if (seq !== _chatFileFocusSeq) return;
+        tree.innerHTML = '<div class="files-empty">加载失败: ' + escapeHtml(err.message || '') + '</div>';
+      });
+    return;
+  }
+
+  Promise.all([
+    fetch('/api/files/by-codes?codes=' + encodeURIComponent(codes.join(',')))
+      .then(function(res){
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      }),
+    fetch('/api/files/children')
+      .then(function(res){
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      }),
+  ]).then(function(parts){
+    if (seq !== _chatFileFocusSeq || !_chatFileFocusMode) return;
+    _chatFileFocusGroups = parts[0] || [];
+    _chatFileRootNodes = parts[1] || [];
+    _chatFileLoadedPaths = Object.create(null);
+    if (_chatFileViewMode === 'icons' && _chatFileIconPath) {
+      _openChatFileIconDir(_chatFileIconPath, '');
+      return;
+    }
+    _applyChatFileFocusRender();
+  }).catch(function(err){
+    if (seq !== _chatFileFocusSeq) return;
+    tree.innerHTML = '<div class="files-empty">加载失败: ' + escapeHtml(err.message || '') + '</div>';
+  });
+}
+
+function setChatFileFocusMode(on){
+  const next = !!on;
+  if (next === _chatFileFocusMode) {
+    if (next) _refreshChatFileFocusView();
+    return;
+  }
+  _chatFileFocusMode = next;
+  _saveFileFocusMode(next);
+  _updateFilesFocusChrome();
+  _chatFileLoadedPaths = Object.create(null);
+  _chatFileIconPath = '';
+  if (_chatFileFocusMode) {
+    _refreshChatFileFocusView();
+  } else {
+    _chatFileFocusCodes = [];
+    _chatFileFocusGroups = [];
+    initChatFileTree(true);
+  }
+}
+
+function _updateFilesFocusChrome(){
+  const btn = document.getElementById('filesContextFocus');
+  if (!btn) return;
+  const on = !!_chatFileFocusMode;
+  btn.classList.toggle('active', on);
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  const label = btn.querySelector('.files-focus-label');
+  if (label) {
+    const off = label.getAttribute('data-off') || '跟随对话';
+    const onText = label.getAttribute('data-on') || '跟随中';
+    label.textContent = on ? onText : off;
+  }
+}
+
 function _updateFilesViewChrome(){
   const tree = document.getElementById('chatFileTree');
   const nav = document.getElementById('filesIconNav');
@@ -4388,6 +4719,10 @@ function _chatFileIconGoBack(){
   const parent = parts.join('/');
   if (!parent) {
     _chatFileIconPath = '';
+    if (_chatFileFocusMode && _chatFileFocusCodes.length) {
+      _applyChatFileFocusRender();
+      return;
+    }
     _recountVisibleFiles(_chatFileRootNodes);
     _renderChatFileIconView(_chatFileRootNodes);
     return;
@@ -4401,8 +4736,10 @@ function setChatFileViewMode(mode){
   _chatFileViewMode = next;
   _saveFileViewMode(next);
   _chatFileLoadedPaths = Object.create(null);
-  if (_chatFileViewMode === 'icons') {
-    _chatFileIconPath = '';
+  _chatFileIconPath = '';
+  if (_chatFileFocusMode && _chatFileFocusCodes.length) {
+    _applyChatFileFocusRender();
+  } else if (_chatFileViewMode === 'icons') {
     _renderChatFileIconView(_chatFileRootNodes);
   } else {
     _renderChatFileListView(_chatFileRootNodes);
@@ -4413,20 +4750,35 @@ function setChatFileViewMode(mode){
 
 function _initFilesViewToggle(){
   _chatFileViewMode = _readFileViewMode();
+  _chatFileFocusMode = _readFileFocusMode();
   _updateFilesViewChrome();
+  _updateFilesFocusChrome();
   const listBtn = document.getElementById('filesViewList');
   const iconsBtn = document.getElementById('filesViewIcons');
   const back = document.getElementById('filesIconBack');
+  const focusBtn = document.getElementById('filesContextFocus');
   if (listBtn) listBtn.addEventListener('click', function(){ setChatFileViewMode('list'); });
   if (iconsBtn) iconsBtn.addEventListener('click', function(){ setChatFileViewMode('icons'); });
   if (back) back.addEventListener('click', function(){ _chatFileIconGoBack(); });
+  if (focusBtn && !focusBtn.dataset.bound) {
+    focusBtn.dataset.bound = '1';
+    focusBtn.addEventListener('click', function(){
+      setChatFileFocusMode(!_chatFileFocusMode);
+    });
+  }
 }
 
-function initChatFileTree(){
+function initChatFileTree(skipToggleInit){
   const tree = document.getElementById('chatFileTree');
   if (!tree) return;
-  _initFilesViewToggle();
+  if (!skipToggleInit) _initFilesViewToggle();
   _chatFileLoadedPaths = Object.create(null);
+  _chatFileIconPath = '';
+  if (_chatFileFocusMode) {
+    tree.innerHTML = '<div class="files-empty">加载中...</div>';
+    _refreshChatFileFocusView();
+    return;
+  }
   tree.innerHTML = '<div class="files-empty">加载中...</div>';
   fetch('/api/files/children')
     .then(function(res){

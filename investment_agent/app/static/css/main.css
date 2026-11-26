@@ -983,6 +983,12 @@ body.tree-path-dragging .file-drawer-overlay {
   min-width: 0;
 }
 .files-header .count { font-weight: 400; color: var(--c-text-5); font-size: var(--fs-xs); }
+.files-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
 .files-view-toggle {
   display: inline-flex;
   align-items: center;
@@ -1010,6 +1016,98 @@ body.tree-path-dragging .file-drawer-overlay {
   background: var(--c-surface);
   color: var(--c-primary);
   box-shadow: var(--sh-sm);
+}
+.files-focus-btn {
+  height: 24px;
+  padding: 0 8px 0 6px;
+  border: 1px solid var(--c-divider);
+  border-radius: 999px;
+  background: var(--c-surface);
+  color: var(--c-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--ease), color var(--ease), border-color var(--ease), box-shadow var(--ease);
+}
+.files-focus-btn .files-focus-label {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.files-focus-btn:hover {
+  color: var(--c-text-1);
+  border-color: color-mix(in srgb, var(--c-primary) 35%, var(--c-divider));
+  background: var(--c-primary-lighter);
+}
+.files-focus-btn.active {
+  background: var(--c-primary);
+  border-color: var(--c-primary);
+  color: #fff;
+  box-shadow: var(--sh-sm);
+}
+.files-focus-btn.active:hover {
+  color: #fff;
+  background: var(--c-primary);
+  border-color: var(--c-primary);
+}
+.files-focus-sep {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 4px;
+  color: var(--c-text-5);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  user-select: none;
+}
+.files-focus-sep::before,
+.files-focus-sep::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--c-divider);
+}
+.chat-file-tree .tree-row.tree-focus-row {
+  background: color-mix(in srgb, var(--c-primary) 6%, transparent);
+}
+.chat-file-tree .tree-row.tree-focus-row .name {
+  font-family: var(--ff-mono);
+  font-size: 11px;
+}
+.chat-file-tree .tree-focus-code {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--c-primary-lighter);
+  color: var(--c-primary);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  vertical-align: baseline;
+}
+.chat-file-tree.view-icons .file-icon-item.file-focus-item {
+  outline: 1px solid color-mix(in srgb, var(--c-primary) 35%, transparent);
+}
+.chat-file-tree.view-icons .file-icon-item .file-focus-badge {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--c-primary);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.4;
+  font-family: var(--ff-mono);
+}
+.chat-file-tree.view-icons .file-icon-item {
+  position: relative;
 }
 .files-icon-nav {
   display: flex;
