@@ -157,6 +157,27 @@ async def init_db() -> None:
                 updated_at    TEXT
             );
 
+            -- 群聊（多 Agent）定义：主持人内嵌配置 + 成员引用已有 Agent
+            CREATE TABLE IF NOT EXISTS groups (
+                id               TEXT PRIMARY KEY,
+                name             TEXT NOT NULL,          -- 群聊名称
+                description      TEXT,                   -- 描述
+                host_name        TEXT DEFAULT '主持人',  -- 主持人展示名
+                host_model_id    TEXT,                   -- 主持人模型（models 表 id，可空=默认模型）
+                host_prompt      TEXT,                   -- 主持人系统提示词（路由规则）
+                route_prompt     TEXT,                   -- 附加路由规则（追加到 host_prompt）
+                avatar           TEXT,                   -- 头像相对 data/ 的路径，空=默认群聊头像
+                member_agent_ids TEXT DEFAULT '[]',      -- 成员引用（agents.id JSON 数组，保序）
+                summarize        INTEGER DEFAULT 0,      -- 0=只转发 1=结束前由主持人追加最终答复
+                max_turns        INTEGER DEFAULT 5,      -- 历史列（已废弃，保留兼容）
+                max_rounds       INTEGER DEFAULT 3,      -- 单次用户输入内最多派发轮数
+                max_members_per_round INTEGER DEFAULT 3, -- 每轮最多指派的成员数
+                show_in_composer INTEGER DEFAULT 0,      -- 是否显示在聊天输入框上方快捷栏
+                composer_sort    INTEGER DEFAULT 0,      -- 快捷栏排序，数字小的在前
+                created_at       TEXT,
+                updated_at       TEXT
+            );
+
             -- 对话会话
             CREATE TABLE IF NOT EXISTS sessions (
                 id         TEXT PRIMARY KEY,          -- 会话 ID
@@ -693,6 +714,11 @@ async def init_db() -> None:
             ("agents", "avatar", "TEXT"),
             ("agents", "show_in_composer", "INTEGER DEFAULT 0"),
             ("agents", "composer_sort", "INTEGER DEFAULT 0"),
+            ("groups", "show_in_composer", "INTEGER DEFAULT 0"),
+            ("groups", "composer_sort", "INTEGER DEFAULT 0"),
+            ("groups", "avatar", "TEXT"),
+            ("groups", "max_rounds", "INTEGER DEFAULT 3"),
+            ("groups", "max_members_per_round", "INTEGER DEFAULT 3"),
             ("sessions", "current_task_id", "TEXT"),
             ("sessions", "input_tokens", "INTEGER DEFAULT 0"),
             ("sessions", "output_tokens", "INTEGER DEFAULT 0"),
@@ -702,6 +728,10 @@ async def init_db() -> None:
             ("sessions", "currency", "TEXT"),
             ("sessions", "context_mode", "TEXT DEFAULT 'chat'"),
             ("sessions", "collaboration_mode", "TEXT DEFAULT 'agent'"),
+            ("sessions", "conversation_type", "TEXT DEFAULT 'single'"),
+            ("sessions", "group_id", "TEXT"),
+            ("messages", "speaker", "TEXT"),
+            ("messages", "speaker_name", "TEXT"),
             ("trace_log", "agent_name", "TEXT"),
             ("trace_log", "detail_size", "INTEGER DEFAULT 0"),
             ("cost_log", "agent_name", "TEXT"),

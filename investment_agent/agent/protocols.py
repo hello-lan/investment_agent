@@ -78,6 +78,8 @@ class Storage(Protocol):
         self, session_id: str, agent_id: str | None, title: str,
         context_mode: str | None = None,
         collaboration_mode: str | None = None,
+        conversation_type: str | None = None,
+        group_id: str | None = None,
     ) -> str:
         """创建或复用会话，返回 session_id。"""
         ...
@@ -92,6 +94,20 @@ class Storage(Protocol):
         self, session_id: str, content: str,
     ) -> str:
         """保存 assistant 回复，返回 message_id。"""
+        ...
+
+    async def save_group_message(
+        self, session_id: str, content: str, speaker: str, speaker_name: str,
+    ) -> str:
+        """保存群聊消息（带发言者标签），返回 message_id。"""
+        ...
+
+    async def load_group_timeline(self, session_id: str) -> list[dict]:
+        """加载群聊时间线（含 speaker / speaker_name）。"""
+        ...
+
+    async def get_session_conversation(self, session_id: str) -> dict:
+        """查询会话类型与所属群聊。"""
         ...
 
     async def load_messages(self, session_id: str, mode: str | None = None) -> list[dict]:

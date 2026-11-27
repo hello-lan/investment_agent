@@ -4,6 +4,7 @@ let availableModels = [];
 let availableSkills = [];
 let availableTools = [];
 let availableSubagents = [];
+let availableAgents = [];
 
 const FORBIDDEN_SUBAGENT_TOOLS = new Set(['Subagent']);
 const DEFAULT_AGENT_AVATAR = '/static/img/avatar-agent.svg';
@@ -67,6 +68,67 @@ function resetAvatar() {
   showAvatarPreview(DEFAULT_AGENT_AVATAR);
 }
 
+// ── 群聊头像（与 Agent 头像逻辑一致，文件加 group- 前缀） ──────────
+
+const DEFAULT_GROUP_AVATAR = '/static/img/avatar-group.svg';
+
+let pendingGroupAvatarFile = null;
+let pendingGroupAvatarClear = false;
+let currentGroupAvatarPath = '';
+let groupAvatarObjectUrl = null;
+
+function groupAvatarSrc(group) {
+  const path = group && group.avatar ? String(group.avatar).replace(/^\/+/, '') : '';
+  if (!path) return DEFAULT_GROUP_AVATAR;
+  const version = group.updated_at ? ('?v=' + encodeURIComponent(group.updated_at)) : '';
+  return '/data-files/' + path + version;
+}
+
+function revokeGroupAvatarPreview() {
+  if (groupAvatarObjectUrl) {
+    URL.revokeObjectURL(groupAvatarObjectUrl);
+    groupAvatarObjectUrl = null;
+  }
+}
+
+function showGroupAvatarPreview(src) {
+  const img = document.getElementById('groupAvatarPreview');
+  if (img) img.src = src || DEFAULT_GROUP_AVATAR;
+}
+
+function pickGroupAvatar() {
+  const input = document.getElementById('groupAvatarInput');
+  if (input) input.click();
+}
+
+function onGroupAvatarSelected(e) {
+  const file = e?.target?.files?.[0] || null;
+  if (e?.target) e.target.value = '';
+  if (!file) return;
+  if (!AVATAR_TYPES.has(file.type)) {
+    alert('仅支持 PNG、JPEG、WebP、GIF');
+    return;
+  }
+  if (file.size > AVATAR_MAX_BYTES) {
+    alert('头像不能超过 2MB');
+    return;
+  }
+  pendingGroupAvatarFile = file;
+  pendingGroupAvatarClear = false;
+  revokeGroupAvatarPreview();
+  groupAvatarObjectUrl = URL.createObjectURL(file);
+  showGroupAvatarPreview(groupAvatarObjectUrl);
+}
+
+function resetGroupAvatar() {
+  pendingGroupAvatarFile = null;
+  pendingGroupAvatarClear = true;
+  revokeGroupAvatarPreview();
+  const input = document.getElementById('groupAvatarInput');
+  if (input) input.value = '';
+  showGroupAvatarPreview(DEFAULT_GROUP_AVATAR);
+}
+
 function modelNameById(id) {
   if (!id) return '继承主 Agent';
   const m = availableModels.find(x => x.id === id);
@@ -111,13 +173,24 @@ async function loadSubagentsCatalog() {
   return availableSubagents;
 }
 
+async function loadAgentsCatalog() {
+  try {
+    availableAgents = await fetch('/api/agents').then(r => r.json());
+  } catch {
+    availableAgents = [];
+  }
+  return availableAgents;
+}
+
 function switchPage(page) {
   document.querySelectorAll('.page-tab').forEach(b => {
     b.classList.toggle('active', b.dataset.page === page);
   });
   document.getElementById('pageAgents').classList.toggle('active', page === 'agents');
   document.getElementById('pageSubagents').classList.toggle('active', page === 'subagents');
+  document.getElementById('pageGroups').classList.toggle('active', page === 'groups');
   if (page === 'subagents') loadSubagentGrid();
+  if (page === 'groups') loadGroupGrid();
 }
 
 async function loadAgents(){
@@ -126,6 +199,7 @@ async function loadAgents(){
     loadSubagentsCatalog(),
   ]);
   const agents = await fetch('/api/agents').then(r => r.json());
+  availableAgents = agents;
   const grid = document.getElementById('agentGrid');
   if(!agents.length){
     grid.innerHTML='<div class="empty">暂无 Agent，点击右上角新建</div>';
@@ -1044,6 +1118,231 @@ async function saveSubagent() {
   await loadSubagentsCatalog();
 }
 
+// ── 群聊（多 Agent）CRUD ──────────────────────────────────────────
+
+let groupMemberOrder = [];
+
+function groupApiPath(id) {
+  return `/api/groups/${encodeURIComponent(id)}`;
+}
+
+function renderGroupHostModelOptions(selectedId) {
+  const el = document.getElementById('groupHostModel');
+  if (!el) return;
+  const options = [`<option value="" ${!selectedId ? 'selected' : ''}>（默认模型）</option>`];
+  availableModels.forEach(m => {
+    options.push(`<option value="${esc(m.id)}" ${m.id === selectedId ? 'selected' : ''}>${esc(m.name)}</option>`);
+  });
+  el.innerHTML = options.join('');
+}
+
+function renderGroupMemberOptions(selected = []) {
+  const box = document.getElementById('groupMembers');
+  if (!box) return;
+  groupMemberOrder = (selected || []).slice();
+  if (!availableAgents.length) {
+    box.innerHTML = '<div style="padding:12px;text-align:center;"><span class="hint">暂无主 Agent，请先在「主 Agent」页创建</span></div>';
+    return;
+  }
+  const selectedSet = new Set(groupMemberOrder);
+  box.innerHTML = availableAgents.map(a => {
+    const cls = selectedSet.has(a.id) ? 'skill-item selected' : 'skill-item';
+    return `<div class="${cls}" data-skill="${esc(a.id)}">
+      <span class="skill-mark">&#10003;</span>
+      <div class="skill-item-text">
+        <span>${esc(a.name)}</span>
+        <span class="skill-deps">${esc(a.description || '')}</span>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function selectedGroupMembers() {
+  // 保留点击顺序，仅取仍被勾选的项
+  const selectedNow = new Set(selectedIn('groupMembers'));
+  const ordered = groupMemberOrder.filter(id => selectedNow.has(id));
+  // 兼容：若存在未记录到顺序的勾选项（极端情况），补到末尾
+  selectedNow.forEach(id => {
+    if (!ordered.includes(id)) ordered.push(id);
+  });
+  return ordered;
+}
+
+function onGroupMemberClick(e) {
+  const item = e.target.closest('#groupMembers .skill-item');
+  if (!item) return;
+  if (item.classList.contains('disabled')) return;
+  const id = item.dataset.skill;
+  // 注意：document 级监听会在冒泡到 document 时才切换 selected 类，
+  // 此处为容器级监听，先于 document 执行，因此需按“即将切换后的状态”更新顺序。
+  if (item.classList.contains('selected')) {
+    groupMemberOrder = groupMemberOrder.filter(x => x !== id);
+  } else if (!groupMemberOrder.includes(id)) {
+    groupMemberOrder.push(id);
+  }
+}
+
+async function loadGroupGrid() {
+  await Promise.all([loadModels(), loadAgentsCatalog()]);
+  const grid = document.getElementById('groupGrid');
+  if (!grid) return;
+  let groups = [];
+  try {
+    groups = await fetch('/api/groups').then(r => r.json());
+  } catch {
+    groups = [];
+  }
+  if (!groups.length) {
+    grid.innerHTML = '<div class="empty">暂无群聊，点击右上角新建</div>';
+    return;
+  }
+  const agentName = (id) => {
+    const a = availableAgents.find(x => x.id === id);
+    return a ? a.name : id;
+  };
+  grid.innerHTML = groups.map(g => {
+    const members = (g.member_agent_ids || []).map(agentName);
+    const memberPreview = members.slice(0, 4).map(n => `<code>${esc(n)}</code>`).join('')
+      + (members.length > 4 ? `<code>+${members.length - 4}</code>` : '');
+    const summarizeTag = g.summarize
+      ? '<span class="skill-type-tag orch">总结</span>'
+      : '<span class="skill-type-tag builtin">只转发</span>';
+    const shortcutTag = g.show_in_composer
+      ? '<span class="agent-shortcut-tag">快捷</span>'
+      : '';
+    return `
+    <div class="sa-row">
+      <div class="sa-row-main">
+        <div class="sa-row-head">
+          <img class="sa-row-avatar" alt="" src="${esc(groupAvatarSrc(g))}" onerror="this.onerror=null;this.src='${DEFAULT_GROUP_AVATAR}'">
+          <div class="sa-row-title">${summarizeTag}${esc(g.name)}${shortcutTag}</div>
+        </div>
+        <div class="sa-row-desc" title="${esc(g.description || '')}">${esc(g.description || '暂无描述')}</div>
+        <div class="sa-row-meta">
+          <span>主持人 ${esc(g.host_name || '主持人')}</span>
+          <span>模型 ${esc(g.host_model_id ? modelNameById(g.host_model_id) : '默认')}</span>
+          <span>成员 ${members.length}</span>
+          <span>轮数 ${esc(String(g.max_rounds || 3))}</span>
+          <span>每轮 ${esc(String(g.max_members_per_round || 3))} 人</span>
+          ${memberPreview}
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn btn-primary btn-sm" onclick="editGroup('${esc(g.id)}')">编辑</button>
+        <button class="btn btn-danger btn-sm" onclick="deleteGroup('${esc(g.id)}')">删除</button>
+        <button class="btn btn-success btn-sm" onclick="location.href='/?group=${esc(g.id)}'">对话</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function openGroupModal(item) {
+  document.getElementById('groupModalTitle').textContent = item?.id ? '编辑群聊' : '新建群聊';
+  document.getElementById('groupId').value = item?.id || '';
+  pendingGroupAvatarFile = null;
+  pendingGroupAvatarClear = false;
+  currentGroupAvatarPath = item?.avatar || '';
+  revokeGroupAvatarPreview();
+  const groupAvatarInput = document.getElementById('groupAvatarInput');
+  if (groupAvatarInput) groupAvatarInput.value = '';
+  showGroupAvatarPreview(groupAvatarSrc(item));
+  document.getElementById('groupName').value = item?.name || '';
+  document.getElementById('groupDescription').value = item?.description || '';
+  document.getElementById('groupHostName').value = item?.host_name || '主持人';
+  renderGroupHostModelOptions(item?.host_model_id || '');
+  document.getElementById('groupHostPrompt').value = item?.host_prompt || '';
+  document.getElementById('groupRoutePrompt').value = item?.route_prompt || '';
+  document.getElementById('groupSummarize').checked = !!item?.summarize;
+  document.getElementById('groupMaxRounds').value = item?.max_rounds ?? 3;
+  document.getElementById('groupMaxMembersPerRound').value = item?.max_members_per_round ?? 3;
+  document.getElementById('groupShowInComposer').checked = !!item?.show_in_composer;
+  document.getElementById('groupComposerSort').value = item?.composer_sort ?? 0;
+  toggleGroupComposerSort();
+  renderGroupMemberOptions(item?.member_agent_ids || []);
+  document.getElementById('groupModalOverlay').classList.add('open');
+}
+
+function toggleGroupComposerSort() {
+  const on = document.getElementById('groupShowInComposer').checked;
+  document.getElementById('groupComposerSortRow').classList.toggle('hidden', !on);
+}
+
+function closeGroupModal() {
+  revokeGroupAvatarPreview();
+  document.getElementById('groupModalOverlay').classList.remove('open');
+}
+
+async function editGroup(id) {
+  await loadAgentsCatalog();
+  const item = await fetch(groupApiPath(id)).then(r => r.json());
+  openGroupModal(item);
+}
+
+async function deleteGroup(id) {
+  if (!confirm('确认删除该群聊？')) return;
+  const resp = await fetch(groupApiPath(id), {method: 'DELETE'});
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({}));
+    alert(err.detail || '删除失败');
+    return;
+  }
+  loadGroupGrid();
+}
+
+async function saveGroup() {
+  const id = document.getElementById('groupId').value;
+  const name = document.getElementById('groupName').value.trim();
+  if (!name) { alert('请输入群聊名称'); return; }
+  const members = selectedGroupMembers();
+  if (!members.length) { alert('请至少选择一个成员'); return; }
+
+  const body = {
+    name,
+    description: document.getElementById('groupDescription').value.trim(),
+    host_name: document.getElementById('groupHostName').value.trim() || '主持人',
+    host_model_id: document.getElementById('groupHostModel').value || '',
+    host_prompt: document.getElementById('groupHostPrompt').value,
+    route_prompt: document.getElementById('groupRoutePrompt').value,
+    member_agent_ids: members,
+    summarize: document.getElementById('groupSummarize').checked,
+    max_rounds: parseInt(document.getElementById('groupMaxRounds').value, 10) || 3,
+    max_members_per_round: parseInt(document.getElementById('groupMaxMembersPerRound').value, 10) || 3,
+    show_in_composer: document.getElementById('groupShowInComposer').checked,
+    composer_sort: parseInt(document.getElementById('groupComposerSort').value, 10) || 0,
+    avatar: pendingGroupAvatarClear ? '' : currentGroupAvatarPath,
+  };
+
+  const url = id ? groupApiPath(id) : '/api/groups';
+  const method = id ? 'PUT' : 'POST';
+  const resp = await fetch(url, {
+    method,
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({}));
+    alert(err.detail || '保存失败');
+    return;
+  }
+  const data = await resp.json().catch(() => ({}));
+  const savedId = id || data.id;
+  if (pendingGroupAvatarFile && savedId) {
+    const fd = new FormData();
+    fd.append('file', pendingGroupAvatarFile);
+    const up = await fetch(`${groupApiPath(savedId)}/avatar`, {method: 'POST', body: fd});
+    if (!up.ok) {
+      let detail = '头像上传失败';
+      try {
+        const err = await up.json();
+        if (err && typeof err.detail === 'string') detail = err.detail;
+      } catch (_) {}
+      alert(detail);
+    }
+  }
+  closeGroupModal();
+  loadGroupGrid();
+}
+
 window.addEventListener('DOMContentLoaded', () => {
   const loopMode = document.getElementById('agentLoopMode');
   if (loopMode) {
@@ -1068,5 +1367,7 @@ window.addEventListener('DOMContentLoaded', () => {
   updateRuntimeCompressionUI();
   updateAgentSubagentDepthUI();
   updateSaRuntimeCompressionUI();
+  const groupMembersBox = document.getElementById('groupMembers');
+  if (groupMembersBox) groupMembersBox.addEventListener('click', onGroupMemberClick);
   loadAgents();
 });

@@ -9,14 +9,17 @@ from __future__ import annotations
 import json
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from ...agent import AgentRunner
+from ...agent.group import GroupAgentRunner
 from ...config import ROOT_DIR
-from ..config_factory import load_agent_run_config
+from ..config_factory import get_provider, load_agent_run_config
+from ..services.group_service import GroupService
 from ..storage import SqliteStorage
 from ..task_manager import task_manager
 from ..utils.file_parser import (
@@ -50,6 +53,7 @@ class ChatRequest(BaseModel):
     session_id: str | None = None
     message: str
     agent_id: str | None = None
+    group_id: str | None = None
     model_id: str | None = None
     context_mode: str | None = None
     collaboration_mode: str | None = None
@@ -72,10 +76,14 @@ class EditRequest(BaseModel):
 
 async def _parse_request_payload(
     request: Request,
-) -> tuple[str | None, str, str | None, str | None, str | None, str | None, str | None]:
+) -> tuple[
+    str | None, str, str | None, str | None,
+    str | None, str | None, str | None, str | None,
+]:
     """解析请求体：支持 JSON 和 multipart/form-data（带文件上传）。
 
-    返回: session_id, message, agent_id, uploaded_path, model_id, context_mode, collaboration_mode
+    返回: session_id, message, agent_id, uploaded_path, model_id,
+          context_mode, collaboration_mode, group_id
     uploaded_path 为相对项目根的路径（正斜杠），如 data/uploads/xxx.pdf。
     """
     content_type = request.headers.get("content-type", "")
@@ -83,10 +91,12 @@ async def _parse_request_payload(
     if "application/json" in content_type:
         body = ChatRequest.model_validate(await request.json())
         model_id = (body.model_id or "").strip() or None
+        group_id = (body.group_id or "").strip() or None
         return (
             body.session_id, body.message, body.agent_id, None, model_id,
             _normalize_context_mode(body.context_mode),
             _normalize_collaboration_mode(body.collaboration_mode),
+            group_id,
         )
 
     if "multipart/form-data" in content_type:
@@ -97,11 +107,15 @@ async def _parse_request_payload(
         model_id = (form.get("model_id") or "").strip() or None
         context_mode = _normalize_context_mode(str(form.get("context_mode") or ""))
         collaboration_mode = _normalize_collaboration_mode(str(form.get("collaboration_mode") or ""))
+        group_id = (form.get("group_id") or "").strip() or None
         upload = form.get("file")
 
         filename_attr = getattr(upload, "filename", None)
         if not upload or not filename_attr:
-            return session_id, message, agent_id, None, model_id, context_mode, collaboration_mode
+            return (
+                session_id, message, agent_id, None, model_id,
+                context_mode, collaboration_mode, group_id,
+            )
 
         filename = normalize_name(str(filename_attr))
         ext = Path(filename).suffix.lower()
@@ -120,10 +134,71 @@ async def _parse_request_payload(
         uploaded_path = f"data/uploads/{saved_name}"
         return (
             session_id, message, agent_id, uploaded_path, model_id,
-            context_mode, collaboration_mode,
+            context_mode, collaboration_mode, group_id,
         )
 
     raise HTTPException(status_code=415, detail="仅支持 application/json 或 multipart/form-data")
+
+
+async def _load_group_members(group: dict, storage: SqliteStorage) -> list[dict]:
+    """加载群成员：运行配置 + 展示信息（名称/头像/描述）。"""
+    members: list[dict] = []
+    for member_id in group.get("member_agent_ids") or []:
+        row = await storage.get_agent_config(member_id)
+        if not row:
+            continue
+        try:
+            config = await load_agent_run_config(member_id)
+        except Exception:  # noqa: BLE001
+            continue
+        members.append({
+            "id": member_id,
+            "name": row.get("name") or getattr(config, "agent_name", member_id),
+            "avatar": row.get("avatar") or "",
+            "description": row.get("description") or "",
+            "config": config,
+        })
+    return members
+
+
+async def _start_group_chat(
+    *,
+    group_id: str,
+    session_id: str | None,
+    message: str,
+    context_mode: str | None,
+    uploaded_path: str | None,
+) -> dict[str, str]:
+    """群聊分支：加载群定义与成员，交由 GroupAgentRunner 驱动。"""
+    group = await GroupService.get_group(group_id)
+    if not group:
+        raise HTTPException(status_code=404, detail="群聊不存在")
+
+    storage = SqliteStorage()
+    members = await _load_group_members(group, storage)
+    if not members:
+        raise HTTPException(status_code=400, detail="群聊未配置有效成员")
+
+    try:
+        host_provider = await get_provider(group.get("host_model_id") or None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"群聊主持人模型不可用：{exc}") from exc
+    runner = GroupAgentRunner(
+        storage=storage,
+        group=group,
+        host_provider=host_provider,
+        members=members,
+        host_model_name=getattr(host_provider, "model", ""),
+    )
+    task_id, session_id = await runner.start(
+        session_id=session_id or str(uuid.uuid4()),
+        message=message,
+        context_mode=context_mode,
+    )
+    config = SimpleNamespace(agent_name=group.get("name") or "群聊", agent_id=None)
+    return await _start_background_task(
+        runner, task_id, config, session_id, uploaded_path=uploaded_path
+    )
 
 
 async def _start_background_task(
@@ -154,11 +229,21 @@ async def start_chat(request: Request):
     """发起对话：解析请求，加载配置，创建引擎并在后台启动任务。"""
     (
         session_id, message, agent_id, uploaded_path, model_id,
-        context_mode, collaboration_mode,
+        context_mode, collaboration_mode, group_id,
     ) = await _parse_request_payload(request)
     final_message = build_user_message(message, uploaded_path)
     if not final_message.strip():
         raise HTTPException(status_code=400, detail="消息和文件不能同时为空")
+
+    # 群聊分支：主持人路由 + 成员串行发言
+    if group_id:
+        return await _start_group_chat(
+            group_id=group_id,
+            session_id=session_id,
+            message=final_message,
+            context_mode=context_mode,
+            uploaded_path=uploaded_path,
+        )
 
     config = await load_agent_run_config(agent_id, model_id=model_id)
     runner = AgentRunner(storage=SqliteStorage())
@@ -205,6 +290,10 @@ async def retry_chat(body: RetryRequest):
     if running_task:
         raise HTTPException(status_code=409, detail="该会话有正在运行的任务，无法重试")
 
+    conv = await storage.get_session_conversation(session_id)
+    if conv.get("conversation_type") == "group":
+        raise HTTPException(status_code=400, detail="群聊会话暂不支持重试，请继续对话")
+
     # 加载会话的 agent 配置（可带会话级 model 覆盖）
     agent_id = await storage.get_session_agent_id(session_id)
     model_id = (body.model_id or "").strip() or None
@@ -230,6 +319,10 @@ async def edit_chat(body: EditRequest):
     running_task = await storage.get_session_running_task(session_id)
     if running_task:
         raise HTTPException(status_code=409, detail="该会话有正在运行的任务，无法编辑")
+
+    conv = await storage.get_session_conversation(session_id)
+    if conv.get("conversation_type") == "group":
+        raise HTTPException(status_code=400, detail="群聊会话暂不支持编辑重跑")
 
     try:
         await storage.rewind_and_update_user_message(session_id, message_id, message)

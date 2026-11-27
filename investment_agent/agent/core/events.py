@@ -68,7 +68,63 @@ def _detail_budget_status(event: dict) -> dict:
         "total_used": event.get("total_used"),
         "budget": event.get("budget"),
         "remaining": event.get("remaining"),
+        "round": event.get("round"),
         "delegate_id": event.get("delegate_id"),
+    }
+
+
+def _detail_round_start(event: dict) -> dict:
+    return {
+        "round": event.get("round"),
+        "max_rounds": event.get("max_rounds"),
+    }
+
+
+def _detail_group_notice(event: dict) -> dict:
+    return {
+        "round": event.get("round"),
+        "message": event.get("message"),
+    }
+
+
+def _detail_route(event: dict) -> dict:
+    return {
+        "round": event.get("round"),
+        "speaker": event.get("speaker"),
+        "speaker_name": event.get("speaker_name"),
+        "members": event.get("members"),
+        "instructions": [
+            str(x)[:300] for x in (event.get("instructions") or [])
+        ],
+    }
+
+
+def _detail_member_turn_start(event: dict) -> dict:
+    return {
+        "round": event.get("round"),
+        "speaker": event.get("speaker"),
+        "speaker_name": event.get("speaker_name"),
+        "delegate_id": event.get("delegate_id"),
+        "instruction": str(event.get("instruction") or "")[:300],
+    }
+
+
+def _detail_member_turn_end(event: dict) -> dict:
+    return {
+        "round": event.get("round"),
+        "speaker": event.get("speaker"),
+        "speaker_name": event.get("speaker_name"),
+        "delegate_id": event.get("delegate_id"),
+        "error": event.get("error"),
+    }
+
+
+def _detail_host_message(event: dict) -> dict:
+    return {
+        "round": event.get("round"),
+        "speaker": event.get("speaker"),
+        "speaker_name": event.get("speaker_name"),
+        "content": event.get("content"),
     }
 
 
@@ -85,6 +141,12 @@ _DETAIL_BUILDERS: dict[str, Callable[[dict], dict]] = {
     "step_start": _detail_step_start,
     "context_trim": _detail_context_trim,
     "budget_status": _detail_budget_status,
+    "round_start": _detail_round_start,
+    "group_notice": _detail_group_notice,
+    "route": _detail_route,
+    "member_turn_start": _detail_member_turn_start,
+    "member_turn_end": _detail_member_turn_end,
+    "host_message": _detail_host_message,
 }
 
 
@@ -109,6 +171,10 @@ def _build_sub_detail(event_type: str, event: dict) -> dict | None:
             "output": str(event.get("output", ""))[:500],
             "duration_ms": event.get("duration_ms"),
         }
+    if "error" in event_type:
+        return {**base, "message": event.get("message")}
+    if "interrupted" in event_type:
+        return {**base, "message": event.get("message")}
     if "llm_request" in event_type:
         return {**base, "step": event.get("step"), "messages": event.get("messages")}
     if "llm_response" in event_type:

@@ -113,6 +113,8 @@
 .avatar-preview{width:64px;height:64px;border-radius:50%;object-fit:cover;background:#f3f4f6;border:1px solid #e5e5e5;flex-shrink:0;}
 .avatar-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;}
 .avatar-actions .hint{flex-basis:100%;margin-top:0;}
+.sa-row-head{display:flex;align-items:center;gap:8px;min-width:0;}
+.sa-row-avatar{width:30px;height:30px;border-radius:50%;object-fit:cover;background:#f3f4f6;border:1px solid #eee;flex-shrink:0;}
 </style>
 {% endblock %}
 {% block content %}
@@ -120,6 +122,7 @@
   <div class="page-tabs">
     <button class="page-tab active" data-page="agents" onclick="switchPage('agents')">主 Agent</button>
     <button class="page-tab" data-page="subagents" onclick="switchPage('subagents')">Subagent 定义</button>
+    <button class="page-tab" data-page="groups" onclick="switchPage('groups')">群聊</button>
   </div>
 
   <div class="page-panel active" id="pageAgents">
@@ -139,6 +142,16 @@
     </div>
     <div class="sa-list" id="subagentGrid">
       <div class="empty">暂无 Subagent，点击右上角新建</div>
+    </div>
+  </div>
+
+  <div class="page-panel" id="pageGroups">
+    <div class="top-bar">
+      <h2>群聊（多 Agent）</h2>
+      <button class="btn btn-primary" onclick="openGroupModal()">+ 新建群聊</button>
+    </div>
+    <div class="sa-list" id="groupGrid">
+      <div class="empty">暂无群聊，点击右上角新建</div>
     </div>
   </div>
 </div>
@@ -523,7 +536,148 @@
     </div>
   </div>
 </div>
+
+<!-- 群聊（多 Agent）Modal -->
+<div class="modal-overlay" id="groupModalOverlay">
+  <div class="modal sa-modal" style="width:720px;">
+    <div class="modal-title">
+      <span id="groupModalTitle">新建群聊</span>
+    </div>
+    <input type="hidden" id="groupId">
+
+    <div class="sa-modal-body">
+      <!-- 基础信息 -->
+      <div class="config-group">
+        <div class="config-group-header">
+          <span class="group-num" style="background:#1a73e8;">1</span>
+          <span class="group-title">基础信息</span>
+        </div>
+        <div class="config-group-body">
+          <div class="form-row">
+            <label>头像</label>
+            <div class="avatar-editor">
+              <img id="groupAvatarPreview" class="avatar-preview" alt="" src="/static/img/avatar-group.svg">
+              <div class="avatar-actions">
+                <input type="file" id="groupAvatarInput" accept="image/png,image/jpeg,image/webp,image/gif" hidden onchange="onGroupAvatarSelected(event)">
+                <button type="button" class="btn-ghost" onclick="pickGroupAvatar()">上传头像</button>
+                <button type="button" class="btn-ghost" onclick="resetGroupAvatar()">使用默认</button>
+                <div class="hint">可选。支持 PNG、JPEG、WebP、GIF，最大 2MB。未上传时使用默认群聊头像。</div>
+              </div>
+            </div>
+          </div>
+          <div class="form-row">
+            <label>名称 *</label>
+            <input type="text" id="groupName" placeholder="如：A股圆桌会议">
+          </div>
+          <div class="form-row">
+            <label>描述</label>
+            <input type="text" id="groupDescription" placeholder="简短描述这个群聊的用途">
+          </div>
+          <div class="form-row">
+            <label class="toggle-label">
+              <span class="switch-text">
+                显示在聊天快捷栏
+                <span class="hint" style="margin-top:2px;">开启后，该群聊会出现在聊天输入框上方，点击即可切换到群聊模式。</span>
+              </span>
+              <span class="switch-control">
+                <input type="checkbox" id="groupShowInComposer" onchange="toggleGroupComposerSort()">
+                <span class="switch-slider"></span>
+              </span>
+            </label>
+          </div>
+          <div class="form-row hidden" id="groupComposerSortRow">
+            <label>快捷栏排序</label>
+            <input type="number" id="groupComposerSort" value="0" step="1">
+            <div class="hint">数字小的排在前面，相同则按创建时间。</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 主持人 -->
+      <div class="config-group">
+        <div class="config-group-header">
+          <span class="group-num" style="background:#ea4335;">2</span>
+          <span class="group-title">主持人</span>
+        </div>
+        <div class="config-group-body">
+          <div class="config-group-desc">主持人负责判断把问题转交给哪些成员，默认只转发不总结；没有合适成员时也可自己作答。</div>
+          <div class="sa-compact-grid">
+            <div class="form-row">
+              <label>展示名</label>
+              <input type="text" id="groupHostName" placeholder="主持人">
+            </div>
+            <div class="form-row">
+              <label>模型</label>
+              <select id="groupHostModel"></select>
+              <div class="hint">留空=默认模型。可在<a href="/model" style="color:#1a1a2e">模型</a>页管理</div>
+            </div>
+          </div>
+          <div class="form-row">
+            <label>系统提示词（路由规则）</label>
+            <textarea id="groupHostPrompt" rows="5" style="width:100%;border:1px solid #ddd;border-radius:6px;padding:9px 12px;font-size:13px;outline:none;font-family:inherit;resize:vertical;" placeholder="定义主持人的路由策略：如何选择成员、何时自己作答、如何转述成员发言..."></textarea>
+          </div>
+          <div class="form-row">
+            <label>附加路由规则</label>
+            <textarea id="groupRoutePrompt" rows="3" style="width:100%;border:1px solid #ddd;border-radius:6px;padding:9px 12px;font-size:13px;outline:none;font-family:inherit;resize:vertical;" placeholder="可选。追加到系统提示词之后，用于补充路由偏好，例如某类问题优先交给某位成员"></textarea>
+          </div>
+        </div>
+      </div>
+
+      <!-- 成员 -->
+      <div class="config-group">
+        <div class="config-group-header">
+          <span class="group-num" style="background:#34a853;">3</span>
+          <span class="group-title">成员（引用已有 Agent）</span>
+        </div>
+        <div class="config-group-body">
+          <div class="form-row">
+            <label>选择成员</label>
+            <div id="groupMembers" class="skill-list"></div>
+            <div class="hint">成员按勾选顺序依次发言；每个成员使用其自身 Agent 的模型、提示词、工具与技能。</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 行为 -->
+      <div class="config-group">
+        <div class="config-group-header">
+          <span class="group-num" style="background:#9c27b0;">4</span>
+          <span class="group-title">行为</span>
+        </div>
+        <div class="config-group-body">
+          <div class="form-row">
+            <label class="toggle-label">
+              <span class="switch-text">
+                最终答复
+                <span class="hint" style="margin-top:2px;">开启后，主持人结束讨论时若未自行给出答复，会先生成一段总结；关闭则只保留成员发言。</span>
+              </span>
+              <span class="switch-control">
+                <input type="checkbox" id="groupSummarize">
+                <span class="switch-slider"></span>
+              </span>
+            </label>
+          </div>
+          <div class="form-row">
+            <label>最大讨论轮数</label>
+            <input type="number" id="groupMaxRounds" min="1" max="20" step="1" value="3">
+            <div class="hint">单次用户输入内，主持人最多派发几轮；每轮结束后会复查成员输出再决定是否继续</div>
+          </div>
+          <div class="form-row">
+            <label>每轮最多成员数</label>
+            <input type="number" id="groupMaxMembersPerRound" min="1" max="10" step="1" value="3">
+            <div class="hint">同一轮被指派的成员并行独立作答，互相看不到对方输出</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-footer">
+      <button class="btn btn-cancel" onclick="closeGroupModal()">取消</button>
+      <button class="btn btn-primary" id="groupSaveBtn" onclick="saveGroup()">保存</button>
+    </div>
+  </div>
+</div>
 {% endblock %}
 {% block scripts %}
-<script src="/static/js/agents.js?v=5"></script>
+<script src="/static/js/agents.js?v=8"></script>
 {% endblock %}

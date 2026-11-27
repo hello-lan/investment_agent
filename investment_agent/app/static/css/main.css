@@ -175,6 +175,20 @@ body.left-split-resizing {
 .msg-bubble { padding: 10px 14px; border-radius: var(--r-lg); font-size: var(--fs-base); line-height: var(--lh-base); min-width: 0; overflow-wrap: break-word; }
 .msg.user .msg-bubble { background: var(--c-primary); color: #fff; border-bottom-right-radius: 4px; }
 .msg.assistant .msg-bubble { background: var(--c-surface); border: 1px solid var(--c-border-light); border-bottom-left-radius: 4px; color: var(--c-text-1); }
+
+/* ---- 群聊（多 Agent）成员气泡 ---- */
+.msg.member .msg-bubble { border-left: 3px solid var(--member-color, var(--c-primary)); }
+.msg.member .msg-name { color: var(--member-color, var(--c-text-3)); }
+.msg.member .msg-avatar { box-shadow: 0 0 0 2px var(--member-color, transparent); }
+.route-hint { align-self: center; display: inline-flex; align-items: center; gap: 6px; max-width: 90%; padding: 4px 12px; border-radius: var(--r-full); background: var(--c-surface); border: 1px dashed var(--c-border-light); color: var(--c-text-3); font-size: var(--fs-sm); }
+.route-hint .route-host { color: var(--c-text-2); font-weight: 600; }
+.route-hint .route-arrow { color: var(--c-text-4); }
+.route-hint .route-targets { color: var(--c-primary); font-weight: 500; }
+.route-hint .route-round { color: var(--c-text-4); font-variant-numeric: tabular-nums; }
+.round-divider { align-self: center; display: inline-flex; align-items: center; gap: 8px; width: 100%; max-width: 92%; color: var(--c-text-4); font-size: var(--fs-xs); }
+.round-divider::before,
+.round-divider::after { content: ''; flex: 1; height: 1px; background: var(--c-border-light); }
+.round-divider .round-label { white-space: nowrap; letter-spacing: .04em; }
 .msg-actions { display: flex; align-items: center; gap: 4px; }
 .msg.user .msg-actions { justify-content: flex-end; }
 .btn-copy-msg,

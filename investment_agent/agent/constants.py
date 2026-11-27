@@ -92,3 +92,7 @@ class EventType(StrEnum):
     # 子Agent 内部事件（不直接暴露给前端）
     _DELEGATE_DONE = "__delegate_done__"
     _DELEGATE_ERROR = "__delegate_error__"
+
+    # 群聊（多 Agent）轮次
+    ROUND_START = "round_start"
+    GROUP_NOTICE = "group_notice"

@@ -9,6 +9,7 @@ from .app.api.sessions import router as sessions_router
 from .app.api.settings import router as settings_router
 from .app.api.agents import router as agents_router
 from .app.api.subagents import router as subagents_router
+from .app.api.groups import router as groups_router
 from .app.api.skills import router as skills_router
 from .app.api.files import router as files_router
 from .app.api.observability import router as observability_router
@@ -59,6 +60,7 @@ app.include_router(sessions_router)
 app.include_router(settings_router)
 app.include_router(agents_router)
 app.include_router(subagents_router)
+app.include_router(groups_router)
 app.include_router(skills_router)
 app.include_router(files_router)
 app.include_router(observability_router)

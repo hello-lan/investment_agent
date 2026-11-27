@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 _RENDER_EVENTS = frozenset({
     "text_delta", "tool_call", "tool_result",
     "slow_think", "plan_ready", "done", "error", "interrupted",
+    # 群聊（多 Agent）
+    "route", "member_turn_start", "member_turn_end", "host_message",
+    "budget_status", "round_start", "group_notice",
 })
 
 # 任务完成后缓冲保留时间（秒）

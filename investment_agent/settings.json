@@ -8,6 +8,7 @@
       "token_budget": 100000
     },
     "loop_detection_threshold": 3,
+    "group_token_budget": 400000,
     "skill_body_ttl": 600,
     "context_trim_token_threshold": 90000,
     "max_subagent_depth": 3,

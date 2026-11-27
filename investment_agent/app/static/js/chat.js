@@ -1,4 +1,6 @@
 let currentSessionId=null,currentTaskId=null,currentEventSource=null,totalInputTokens=0,totalOutputTokens=0,currentAgentId=null,currentModelId=null,currentContextMode='chat',currentCollaborationMode='agent',currentFile=null,currentStreamState=null;
+let currentGroupId=null,currentGroup=null;
+let groupMap={};
 let _shareMode=false,_shareExporting=false;
 let allSessions=[],agentMap={},modelMap={},modelList=[];
 let userScrolledUp=false, hasNewContentSinceScroll=false;
@@ -50,12 +52,20 @@ let _chatFileFocusSeq = 0;
 function escapeHtml(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 
 const DEFAULT_AGENT_AVATAR = '/static/img/avatar-agent.svg';
+const DEFAULT_GROUP_AVATAR = '/static/img/avatar-group.svg';
 const DEFAULT_USER_AVATAR = '/static/img/avatar-user.svg';
 
 function _agentAvatarSrc(agent){
   const path = agent && agent.avatar ? String(agent.avatar).replace(/^\/+/, '') : '';
   if (!path) return DEFAULT_AGENT_AVATAR;
   const version = agent.updated_at ? ('?v=' + encodeURIComponent(agent.updated_at)) : '';
+  return '/data-files/' + path + version;
+}
+
+function _groupAvatarSrc(group){
+  const path = group && group.avatar ? String(group.avatar).replace(/^\/+/, '') : '';
+  if (!path) return DEFAULT_GROUP_AVATAR;
+  const version = group.updated_at ? ('?v=' + encodeURIComponent(group.updated_at)) : '';
   return '/data-files/' + path + version;
 }
 
@@ -69,6 +79,78 @@ function _msgIdentityHtml(role){
     '<img class="msg-avatar" alt="" src="' + escapeHtml(src) + '" onerror="this.onerror=null;this.src=\'' + fallback + '\'">' +
     '<span class="msg-name">' + escapeHtml(name) + '</span>' +
   '</div>';
+}
+
+/* ---- 群聊（多 Agent）身份与气泡 ---- */
+
+const _MEMBER_COLORS = ['#1a73e8', '#188038', '#d93025', '#9334e6', '#e37400', '#0b8043', '#c5221f', '#1967d2'];
+
+function _memberColor(key){
+  const s = String(key || '');
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return _MEMBER_COLORS[h % _MEMBER_COLORS.length];
+}
+
+function _identityFor(ev){
+  const speaker = ev && ev.speaker ? String(ev.speaker) : '';
+  const agent = speaker ? agentMap[speaker] : null;
+  const avatar = (ev && ev.avatar) || (agent && agent.avatar) || (speaker === 'host' && currentGroup && currentGroup.avatar) || '';
+  return {
+    speaker,
+    name: (ev && ev.speaker_name) || (agent && agent.name) || speaker || '成员',
+    avatar,
+    color: _memberColor(speaker || (ev && ev.speaker_name) || ''),
+    isHost: speaker === 'host',
+  };
+}
+
+function _msgIdentityHtmlFor(identity){
+  const fallback = DEFAULT_AGENT_AVATAR;
+  const src = identity.avatar ? _agentAvatarSrc({avatar: identity.avatar}) : fallback;
+  const colorStyle = identity.color ? ' style="color:' + identity.color + '"' : '';
+  return '<div class="msg-meta">' +
+    '<img class="msg-avatar" alt="" src="' + escapeHtml(src) + '" onerror="this.onerror=null;this.src=\'' + fallback + '\'">' +
+    '<span class="msg-name"' + colorStyle + '>' + escapeHtml(identity.name) + '</span>' +
+  '</div>';
+}
+
+function _appendSpeakerBubble(identity, md, messageId){
+  const colorStyle = identity.color ? ' style="--member-color:' + identity.color + '"' : '';
+  const idAttr = messageId ? ' data-message-id="' + escapeHtml(String(messageId)) + '"' : '';
+  const node = _appendShareRow(
+    '<div class="msg assistant member"' + colorStyle + idAttr + '>' +
+      _msgIdentityHtmlFor(identity) +
+      '<div class="msg-bubble">' + renderMarkdown(md) + '</div>' +
+      _msgCopyBtnHtml(true) +
+    '</div>'
+  );
+  _setMsgCopyText(node, md);
+  if (messageId) node.dataset.messageId = String(messageId);
+  return node;
+}
+
+function _appendRouteHint(ev){
+  const names = (ev.members || []).map(m => m && m.name ? m.name : '').filter(Boolean);
+  if (!names.length) return;
+  const roundTag = ev.round ? '<span class="route-round">第 ' + escapeHtml(String(ev.round)) + ' 轮</span>' : '';
+  _append(
+    '<div class="route-hint">' +
+      '<span class="route-host">' + escapeHtml(ev.speaker_name || '主持人') + '</span>' +
+      '<span class="route-arrow">→</span>' +
+      '<span class="route-targets">@' + escapeHtml(names.join('、')) + '</span>' +
+      roundTag +
+    '</div>'
+  );
+}
+
+function _appendRoundDivider(ev){
+  const round = ev.round ? String(ev.round) : '';
+  const maxRounds = ev.max_rounds ? String(ev.max_rounds) : '';
+  const label = round
+    ? '第 ' + round + ' 轮讨论' + (maxRounds ? ' / 最多 ' + maxRounds + ' 轮' : '')
+    : '新一轮讨论';
+  _append('<div class="round-divider"><span class="round-label">' + escapeHtml(label) + '</span></div>');
 }
 
 function _msgCopyBtnHtml(withShare, withUserExtras){
@@ -602,6 +684,7 @@ function _createStreamState(replyBlock){
     thinkStepSeq: 0,
     thinkLive: true,
     renderTimer: null,
+    memberStates: Object.create(null),
   };
 }
 
@@ -711,6 +794,52 @@ function _refreshAgentModelUI(){
   if (modelEl) modelEl.textContent = _effectiveModelLabel();
 }
 
+async function _initGroupMode(groupId){
+  try {
+    const g = await fetch('/api/groups/' + encodeURIComponent(groupId)).then(r => r.json());
+    if (!g || !g.id) return false;
+    groupMap[g.id] = g;
+    currentGroup = g;
+    currentGroupId = g.id;
+    currentAgentId = null;
+    const header = document.getElementById('centerHeader');
+    const nameEl = document.getElementById('centerAgentName');
+    const modelEl = document.getElementById('centerModelName');
+    if (header) header.style.display = '';
+    if (nameEl) nameEl.textContent = '群聊 · ' + (g.name || '');
+    if (modelEl) modelEl.textContent = '主持人 ' + (g.host_name || '主持人');
+    renderComposerAgents();
+    return true;
+  } catch (e) {
+    console.error('initGroupMode', e);
+    return false;
+  }
+}
+
+async function selectGroup(id){
+  const group = groupMap[id];
+  if (!group) return;
+  exitShareMode();
+  currentAgentId = null;
+  currentModelId = null;
+  const ok = await _initGroupMode(id);
+  if (!ok) return;
+  currentSessionId = null;
+  document.getElementById('messages').innerHTML = _welcomeHtml();
+  resetUsageStats();
+  setUserMsgCount(0);
+  renderComposerAgents();
+  loadSessions();
+}
+
+function _exitGroupMode(){
+  currentGroupId = null;
+  currentGroup = null;
+  renderComposerAgents();
+  _refreshAgentModelUI();
+  loadSessions();
+}
+
 function selectAgent(id, silent){
   currentAgentId = id;
   const agent = agentMap[id];
@@ -734,26 +863,56 @@ function selectAgent(id, silent){
 function renderComposerAgents(){
   const el = document.getElementById('composerAgents');
   if (!el) return;
-  const list = Object.values(agentMap)
-    .filter(a => a && a.show_in_composer)
-    .sort((a, b) => {
-      const sa = Number(a.composer_sort) || 0;
-      const sb = Number(b.composer_sort) || 0;
-      if (sa !== sb) return sa - sb;
-      return String(a.created_at || '').localeCompare(String(b.created_at || ''));
-    });
-  if (!list.length) {
+  const entries = [];
+  Object.values(agentMap).forEach(a => {
+    if (a && a.show_in_composer) {
+      entries.push({
+        kind: 'agent',
+        id: a.id,
+        name: a.name,
+        sort: Number(a.composer_sort) || 0,
+        created_at: a.created_at,
+        data: a,
+      });
+    }
+  });
+  Object.values(groupMap).forEach(g => {
+    if (g && g.show_in_composer) {
+      entries.push({
+        kind: 'group',
+        id: g.id,
+        name: g.name,
+        sort: Number(g.composer_sort) || 0,
+        created_at: g.created_at,
+        data: g,
+      });
+    }
+  });
+  entries.sort((a, b) => {
+    if (a.sort !== b.sort) return a.sort - b.sort;
+    return String(a.created_at || '').localeCompare(String(b.created_at || ''));
+  });
+  if (!entries.length) {
     el.hidden = true;
     el.innerHTML = '';
     return;
   }
   el.hidden = false;
-  el.innerHTML = list.map(a => {
-    const active = a.id === currentAgentId;
+  el.innerHTML = entries.map(entry => {
+    const isGroup = entry.kind === 'group';
+    const active = isGroup
+      ? entry.id === currentGroupId
+      : (!currentGroupId && entry.id === currentAgentId);
+    const avatar = isGroup ? _groupAvatarSrc(entry.data) : _agentAvatarSrc(entry.data);
+    const fallback = isGroup ? DEFAULT_GROUP_AVATAR : DEFAULT_AGENT_AVATAR;
+    const label = entry.name || (isGroup ? '群聊' : 'Agent');
+    const title = isGroup ? label + ' · 群聊' : label;
     return '<button type="button" class="composer-agent-chip' + (active ? ' active' : '') +
-      '" data-agent-id="' + escapeHtml(a.id) + '" aria-pressed="' + (active ? 'true' : 'false') + '">' +
-      '<img alt="" src="' + escapeHtml(_agentAvatarSrc(a)) + '" onerror="this.onerror=null;this.src=\'' + DEFAULT_AGENT_AVATAR + '\'">' +
-      '<span>' + escapeHtml(a.name || 'Agent') + '</span>' +
+      (isGroup ? ' is-group' : '') + '" data-kind="' + entry.kind +
+      '" data-id="' + escapeHtml(entry.id) + '" aria-pressed="' + (active ? 'true' : 'false') +
+      '" title="' + escapeHtml(title) + '">' +
+      '<img alt="" src="' + escapeHtml(avatar) + '" onerror="this.onerror=null;this.src=\'' + fallback + '\'">' +
+      '<span>' + escapeHtml(label) + '</span>' +
     '</button>';
   }).join('');
 }
@@ -764,10 +923,34 @@ function _initComposerAgents(){
   el.addEventListener('click', (e) => {
     const btn = e.target.closest('.composer-agent-chip');
     if (!btn) return;
-    const id = btn.getAttribute('data-agent-id');
-    if (!id || id === currentAgentId) return;
+    const kind = btn.getAttribute('data-kind') || 'agent';
+    const id = btn.getAttribute('data-id');
+    if (!id) return;
+    if (kind === 'group') {
+      if (id === currentGroupId) return;
+      selectGroup(id);
+      return;
+    }
+    if (id === currentAgentId && !currentGroupId) return;
+    if (currentGroupId) {
+      currentGroup = null;
+      currentGroupId = null;
+    }
     selectAgent(id);
   });
+}
+
+async function loadGroups(){
+  try {
+    const groups = await fetch('/api/groups').then(r => r.json());
+    Object.keys(groupMap).forEach(k => { delete groupMap[k]; });
+    (Array.isArray(groups) ? groups : []).forEach(g => { if (g && g.id) groupMap[g.id] = g; });
+    renderComposerAgents();
+    return groups;
+  } catch(e) {
+    console.error('loadGroups', e);
+    return [];
+  }
 }
 
 async function loadModels(){
@@ -885,9 +1068,9 @@ async function loadSessions(){
     allSessions = [];
   }
 
-  const filtered = currentAgentId
-    ? allSessions.filter(s => s.agent_id === currentAgentId)
-    : [];
+  const filtered = currentGroupId
+    ? allSessions.filter(s => s.group_id === currentGroupId)
+    : (currentAgentId ? allSessions.filter(s => s.agent_id === currentAgentId) : []);
 
   countEl.textContent = filtered.length ? String(filtered.length) : '';
 
@@ -1040,6 +1223,8 @@ function _activateSentSession(sessionId, previewText){
   _ensureSessionRow({
     id: sessionId,
     agent_id: currentAgentId,
+    group_id: currentGroupId,
+    conversation_type: currentGroupId ? 'group' : 'single',
     title: title,
     status: 'running',
     current_task_id: currentTaskId,
@@ -1144,10 +1329,31 @@ async function loadSession(sid){
     const c = document.getElementById('messages');
     c.innerHTML = '';
     (data.messages || []).forEach(m => {
-      if (m.role === 'user') appendUserMsg(m.content, m.id);
-      else if (m.role === 'assistant') appendAssistantMsg(m.content, m.id);
+      if (m.role === 'user') {
+        appendUserMsg(m.content, m.id);
+      } else if (m.role === 'assistant') {
+        if (m.speaker && m.speaker !== 'host') {
+          _appendSpeakerBubble(_identityFor({
+            speaker: m.speaker,
+            speaker_name: m.speaker_name,
+          }), m.content, m.id);
+        } else if (m.speaker === 'host') {
+          const identity = _identityFor({speaker: 'host', speaker_name: m.speaker_name || '主持人'});
+          identity.color = '#1a73e8';
+          _appendSpeakerBubble(identity, m.content, m.id);
+        } else {
+          appendAssistantMsg(m.content, m.id);
+        }
+      }
     });
     const sess = data.session || {};
+    if (sess.conversation_type === 'group' && sess.group_id) {
+      currentGroupId = sess.group_id;
+      await _initGroupMode(sess.group_id);
+      loadSessions();
+    } else if (currentGroupId) {
+      _exitGroupMode();
+    }
     currentContextMode = sess.context_mode === 'full' ? 'full' : 'chat';
     updateContextModeChip();
     _syncCollaborationMode(sess.collaboration_mode);
@@ -1291,13 +1497,18 @@ function appendAssistantMsg(md, messageId){
   return node;
 }
 
-function _createReplyBlock(){
+function _createReplyBlock(identity){
+  const isMember = !!identity;
+  const meta = isMember ? _msgIdentityHtmlFor(identity) : _msgIdentityHtml('assistant');
+  const colorStyle = isMember && identity.color
+    ? ' style="--member-color:' + identity.color + '"'
+    : '';
   const row = document.createElement('div');
   row.className = 'msg-row';
   row.innerHTML =
     _shareCheckHtml() +
-    '<div class="msg assistant">' +
-    _msgIdentityHtml('assistant') +
+    '<div class="msg assistant' + (isMember ? ' member' : '') + '"' + colorStyle + '>' +
+    meta +
     '<div class="msg-bubble">' +
       '<div class="bubble-content">' +
         '<div class="thinking-inline"><span></span><span></span><span></span></div>' +
@@ -1872,6 +2083,67 @@ function _handleStreamEvent(ev, state){
   const { getState, setState } = state;
   const s = getState();
 
+  // ── 群聊（多 Agent）事件 ─────────────────────────────────
+  const _etype = String(ev.type || '');
+  if (_etype === 'round_start'){
+    removeThinking();
+    _appendRoundDivider(ev);
+    return;
+  }
+  if (_etype === 'group_notice'){
+    removeThinking();
+    _append('<div class="msg-info">' + escapeHtml(ev.message || '') + '</div>');
+    return;
+  }
+  if (_etype === 'route'){
+    removeThinking();
+    _appendRouteHint(ev);
+    return;
+  }
+  if (_etype === 'member_turn_start'){
+    removeThinking();
+    _startMemberBubble(s, ev);
+    return;
+  }
+  if (_etype === 'member_turn_end'){
+    _endMemberBubble(s, ev);
+    return;
+  }
+  if (_etype === 'host_message'){
+    removeThinking();
+    const identity = _identityFor({speaker: 'host', speaker_name: ev.speaker_name || '主持人'});
+    identity.color = '#1a73e8';
+    _appendSpeakerBubble(identity, ev.content || '');
+    return;
+  }
+  // 成员事件：只在该 delegate_id 已有成员气泡时接管，避免影响单 Agent 的子 Agent 渲染
+  const _ms = s.memberStates[ev.delegate_id];
+  if (_ms){
+    if (_etype.endsWith('sub_text_delta')){
+      _handleMemberText(s, ev);
+      return;
+    }
+    if (_etype.endsWith('sub_tool_call')){
+      _handleMemberToolCall(s, ev);
+      return;
+    }
+    if (_etype.endsWith('sub_tool_result')){
+      _handleMemberToolResult(s, ev);
+      return;
+    }
+    if (_etype.endsWith('sub_slow_think') || _etype.endsWith('slow_think')){
+      _handleMemberSlowThink(s, ev);
+      return;
+    }
+    if (_etype === 'sub_error' || _etype.endsWith('sub_error')){
+      _append('<div class="msg-error">' + escapeHtml(ev.message || '成员执行出错') + '</div>');
+      return;
+    }
+    if (_etype === 'sub_interrupted' || _etype.endsWith('sub_interrupted')){
+      return;
+    }
+  }
+
   if (ev.type === 'text_delta'){
     const b = _ensureBlock(s, setState);
     const spin = b.bodyEl.querySelector('.thinking-inline');
@@ -1988,9 +2260,103 @@ function _handleStreamEvent(ev, state){
     if (b) _collapseThink(b, s.thinkSteps);
     // 显示错误信息
     const errorEl = _append('<div class="stream-error msg-error">' + escapeHtml(ev.message || '执行出错') + '</div>');
-    // 显示重试按钮
-    _showRetryButton(b, errorEl);
+    // 显示重试按钮（群聊会话不支持重试）
+    if (!currentGroupId) _showRetryButton(b, errorEl);
     finishStream();
+  }
+}
+
+/* ---- 群聊成员气泡 ---- */
+
+function _startMemberBubble(s, ev){
+  const identity = _identityFor(ev);
+  const block = _createReplyBlock(identity);
+  const ms = _createStreamState(block);
+  ms.identity = identity;
+  ms.delegateId = ev.delegate_id;
+  s.memberStates[ev.delegate_id] = ms;
+  scrollToBottom();
+}
+
+function _handleMemberText(s, ev){
+  const ms = s.memberStates[ev.delegate_id];
+  if (!ms || !ms.replyBlock) return;
+  const b = ms.replyBlock;
+  const spin = b.bodyEl.querySelector('.thinking-inline');
+  if (spin) spin.remove();
+  ms.aText += (ev.content || '');
+  _setMsgCopyText(b.container, ms.aText);
+  _scheduleAssistantRender(ms, b.bodyEl);
+  if (userScrolledUp) {
+    hasNewContentSinceScroll = true;
+    _updateScrollButton();
+  } else {
+    scrollToBottom();
+  }
+}
+
+function _handleMemberToolCall(s, ev){
+  const ms = s.memberStates[ev.delegate_id];
+  if (!ms || !ms.replyBlock) return;
+  const b = ms.replyBlock;
+  const spin = b.bodyEl.querySelector('.thinking-inline');
+  if (spin) spin.remove();
+  ms.pendingTool = ev;
+  const toolName = ev.tool || '';
+  const inputSummary = _summarizeToolInput(toolName, ev.input);
+  let label = _toolLabel(toolName);
+  if (toolName === 'Skill' && inputSummary) label = '运行技能: ' + inputSummary;
+  _startThinkStep(b, ms, {
+    kind: 'tool',
+    tool: toolName,
+    label: label,
+    inputSummary: toolName === 'Skill' ? '' : inputSummary,
+  });
+}
+
+function _handleMemberToolResult(s, ev){
+  const ms = s.memberStates[ev.delegate_id];
+  if (!ms || !ms.replyBlock) return;
+  const toolName = (ms.pendingTool && ms.pendingTool.tool) || ev.tool || '';
+  const output = ev.output != null ? String(ev.output) : '';
+  const isError = /^(Tool error:|错误：|子任务执行错误:)/.test(output) ||
+    output.indexOf("Tool '") === 0;
+  _finishThinkStep(ms.replyBlock, ms, {
+    tool: toolName,
+    detail: output,
+    durationMs: ev.duration_ms,
+    error: isError,
+  });
+  ms.pendingTool = null;
+  _scheduleChatFileFocusRefresh();
+}
+
+function _handleMemberSlowThink(s, ev){
+  const ms = s.memberStates[ev.delegate_id];
+  if (!ms || !ms.replyBlock) return;
+  const b = ms.replyBlock;
+  _startThinkStep(b, ms, {
+    kind: 'slow_think',
+    tool: 'slow_think',
+    label: '策略复盘',
+    detail: '',
+  });
+  _finishThinkStep(b, ms, {
+    tool: 'slow_think',
+    detail: ev.content || '',
+    kind: 'slow_think',
+  });
+}
+
+function _endMemberBubble(s, ev){
+  const ms = s.memberStates[ev.delegate_id];
+  if (!ms) return;
+  _finalizeAssistantRender(ms);
+  if (ms.replyBlock){
+    const spin = ms.replyBlock.bodyEl.querySelector('.thinking-inline');
+    if (spin) spin.remove();
+    ms.thinkLive = false;
+    _collapseThink(ms.replyBlock, ms.thinkSteps);
   }
 }
 
@@ -2340,9 +2706,29 @@ async function reconnectToTask(sessionId, taskId){
       currentAgentId = data.session.agent_id;
       selectAgent(data.session.agent_id, true);
     }
+    if (data.session && data.session.conversation_type === 'group' && data.session.group_id) {
+      currentGroupId = data.session.group_id;
+      await _initGroupMode(data.session.group_id);
+    } else if (currentGroupId) {
+      _exitGroupMode();
+    }
     (data.messages || []).forEach(m => {
-      if (m.role === 'user') appendUserMsg(m.content, m.id);
-      else if (m.role === 'assistant') appendAssistantMsg(m.content, m.id);
+      if (m.role === 'user') {
+        appendUserMsg(m.content, m.id);
+      } else if (m.role === 'assistant') {
+        if (m.speaker && m.speaker !== 'host') {
+          _appendSpeakerBubble(_identityFor({
+            speaker: m.speaker,
+            speaker_name: m.speaker_name,
+          }), m.content, m.id);
+        } else if (m.speaker === 'host') {
+          const identity = _identityFor({speaker: 'host', speaker_name: m.speaker_name || '主持人'});
+          identity.color = '#1a73e8';
+          _appendSpeakerBubble(identity, m.content, m.id);
+        } else {
+          appendAssistantMsg(m.content, m.id);
+        }
+      }
     });
     setUserMsgCount(_countUserMessages(data.messages));
   } catch(e) {
@@ -2353,8 +2739,8 @@ async function reconnectToTask(sessionId, taskId){
   // 设置运行状态
   showThinking(); setRunning(true);
 
-  // 创建回复块用于接收回放+实时事件
-  const replyBlock = _createReplyBlock();
+  // 创建回复块用于接收回放+实时事件（群聊由成员气泡自行创建）
+  const replyBlock = currentGroupId ? null : _createReplyBlock();
   currentStreamState = _createStreamState(replyBlock);
 
   _connectToStream(taskId, {
@@ -3092,7 +3478,8 @@ async function sendMessage(){
   if (hadFile){
     const fd = new FormData();
     if (currentSessionId) fd.append('session_id', currentSessionId);
-    if (currentAgentId) fd.append('agent_id', currentAgentId);
+    if (currentGroupId) fd.append('group_id', currentGroupId);
+    else if (currentAgentId) fd.append('agent_id', currentAgentId);
     if (currentModelId) fd.append('model_id', currentModelId);
     fd.append('context_mode', currentContextMode);
     fd.append('collaboration_mode', currentCollaborationMode);
@@ -3101,7 +3488,9 @@ async function sendMessage(){
     const res = await fetch('/api/chat',{ method:'POST', body:fd });
     data = await res.json();
   } else {
-    const payload = {session_id: currentSessionId, message: text, agent_id: currentAgentId, context_mode: currentContextMode, collaboration_mode: currentCollaborationMode};
+    const payload = {session_id: currentSessionId, message: text, context_mode: currentContextMode, collaboration_mode: currentCollaborationMode};
+    if (currentGroupId) payload.group_id = currentGroupId;
+    else payload.agent_id = currentAgentId;
     if (currentModelId) payload.model_id = currentModelId;
     const res = await fetch('/api/chat',{
       method:'POST', headers:{'Content-Type':'application/json'},
@@ -4903,9 +5292,15 @@ window.addEventListener('DOMContentLoaded', () => {
   const params = new URLSearchParams(location.search);
   const sid = params.get('session');
   const aid = params.get('agent');
+  const gid = params.get('group');
   if (aid) currentAgentId = aid;
-  Promise.all([loadAgents(), loadModels()]).then(async () => {
-    _refreshAgentModelUI();
+  if (gid) currentGroupId = gid;
+  Promise.all([loadAgents(), loadGroups(), loadModels()]).then(async () => {
+    if (currentGroupId) {
+      await _initGroupMode(currentGroupId);
+    } else {
+      _refreshAgentModelUI();
+    }
     if (sid) {
       await loadSession(sid);
     } else {
@@ -4917,9 +5312,10 @@ window.addEventListener('DOMContentLoaded', () => {
 });
 
 function _autoReconnectRunning(){
-  if (!currentAgentId) return;
+  if (!currentAgentId && !currentGroupId) return;
   const running = allSessions.find(s =>
-    s.agent_id === currentAgentId && s.status === 'running' && s.current_task_id
+    s.status === 'running' && s.current_task_id &&
+    (currentGroupId ? s.group_id === currentGroupId : s.agent_id === currentAgentId)
   );
   if (running) {
     reconnectToTask(running.id, running.current_task_id);

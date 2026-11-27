@@ -223,6 +223,21 @@ class AgentRunner:
             return True
         return False
 
+    def create_engine_for_config(
+        self,
+        config: AgentRunConfig,
+        session_id: str,
+        collaboration_mode: str = "agent",
+    ) -> BaseLoopEngine:
+        """按运行配置创建引擎，但不注册为独立任务。
+
+        供群聊成员引擎等"从属执行者"复用主 Agent 的构建逻辑
+        （模型、系统提示、工具、技能、嵌套 Subagent 等）。
+        """
+        return self._create_engine(
+            config, session_id, collaboration_mode=collaboration_mode
+        )
+
     # ── Internal helpers ──────────────────────────────────────────────────
 
     def _create_engine(

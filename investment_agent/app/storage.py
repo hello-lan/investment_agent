@@ -22,10 +22,13 @@ class SqliteStorage:
         self, session_id: str, agent_id: str | None, title: str,
         context_mode: str | None = None,
         collaboration_mode: str | None = None,
+        conversation_type: str | None = None,
+        group_id: str | None = None,
     ) -> str:
         """创建或复用会话，返回 session_id。"""
         mode = context_mode if context_mode in ("chat", "full") else None
         collab = collaboration_mode if collaboration_mode in ("agent", "plan") else None
+        conv = conversation_type if conversation_type in ("single", "group") else None
         async with get_db() as db:
             row = await db.execute("SELECT id FROM sessions WHERE id = ?", (session_id,))
             exists = await row.fetchone()
@@ -33,9 +36,14 @@ class SqliteStorage:
                 now = datetime.now(timezone.utc).isoformat()
                 await db.execute(
                     "INSERT INTO sessions "
-                    "(id, agent_id, title, status, context_mode, collaboration_mode, created_at) "
-                    "VALUES (?, ?, ?, 'active', ?, ?, ?)",
-                    (session_id, agent_id, title[:50], mode or "chat", collab or "agent", now),
+                    "(id, agent_id, title, status, context_mode, collaboration_mode, "
+                    " conversation_type, group_id, created_at) "
+                    "VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?)",
+                    (
+                        session_id, agent_id, title[:50],
+                        mode or "chat", collab or "agent",
+                        conv or "single", group_id, now,
+                    ),
                 )
                 await db.commit()
             else:
@@ -47,6 +55,12 @@ class SqliteStorage:
                 if collab:
                     updates.append("collaboration_mode = ?")
                     params.append(collab)
+                if conv:
+                    updates.append("conversation_type = ?")
+                    params.append(conv)
+                if group_id:
+                    updates.append("group_id = ?")
+                    params.append(group_id)
                 if updates:
                     params.append(session_id)
                     await db.execute(
@@ -83,6 +97,64 @@ class SqliteStorage:
             )
             await db.commit()
         return msg_id
+
+    async def save_group_message(
+        self, session_id: str, content: str, speaker: str, speaker_name: str,
+    ) -> str:
+        """保存群聊消息（带发言者标签），返回 message_id。"""
+        if not content:
+            return ""
+        msg_id = str(uuid.uuid4())
+        now = datetime.now(timezone.utc).isoformat()
+        role = "user" if speaker == "user" else "assistant"
+        async with get_db() as db:
+            await db.execute(
+                "INSERT INTO messages "
+                "(id, session_id, role, content, speaker, speaker_name, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (msg_id, session_id, role, content, speaker, speaker_name, now),
+            )
+            await db.commit()
+        return msg_id
+
+    async def load_group_timeline(self, session_id: str) -> list[dict]:
+        """加载群聊时间线（含发言者），供主持人/成员共享上下文。"""
+        async with get_db() as db:
+            cursor = await db.execute(
+                "SELECT role, content, speaker, speaker_name FROM messages "
+                "WHERE session_id = ? ORDER BY created_at, rowid",
+                (session_id,),
+            )
+            rows = await cursor.fetchall()
+        timeline: list[dict] = []
+        for r in rows:
+            role = r["role"]
+            if role not in ("user", "assistant"):
+                continue
+            speaker = r["speaker"] or ("user" if role == "user" else "host")
+            speaker_name = r["speaker_name"] or ("用户" if role == "user" else "助手")
+            timeline.append({
+                "role": role,
+                "speaker": speaker,
+                "speaker_name": speaker_name,
+                "content": r["content"] or "",
+            })
+        return timeline
+
+    async def get_session_conversation(self, session_id: str) -> dict:
+        """查询会话类型与所属群聊：{"conversation_type", "group_id"}。"""
+        async with get_db() as db:
+            row = await db.execute(
+                "SELECT conversation_type, group_id FROM sessions WHERE id = ?",
+                (session_id,),
+            )
+            result = await row.fetchone()
+        if not result:
+            return {"conversation_type": "single", "group_id": None}
+        return {
+            "conversation_type": result["conversation_type"] or "single",
+            "group_id": result["group_id"],
+        }
 
     async def get_context_mode(self, session_id: str) -> str:
         """查询会话的上下文回放方式。缺省为 chat。"""
