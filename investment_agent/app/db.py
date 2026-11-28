@@ -164,8 +164,7 @@ async def init_db() -> None:
                 description      TEXT,                   -- 描述
                 host_name        TEXT DEFAULT '主持人',  -- 主持人展示名
                 host_model_id    TEXT,                   -- 主持人模型（models 表 id，可空=默认模型）
-                host_prompt      TEXT,                   -- 主持人系统提示词（路由规则）
-                route_prompt     TEXT,                   -- 附加路由规则（追加到 host_prompt）
+                host_prompt      TEXT,                   -- 主持人系统提示词（含路由规则；空=用默认）
                 avatar           TEXT,                   -- 头像相对 data/ 的路径，空=默认群聊头像
                 member_agent_ids TEXT DEFAULT '[]',      -- 成员引用（agents.id JSON 数组，保序）
                 summarize        INTEGER DEFAULT 0,      -- 0=只转发 1=结束前由主持人追加最终答复
@@ -753,6 +752,20 @@ async def init_db() -> None:
         ]
         await _ensure_columns(db, column_migrations)
         await _backfill_implicit_agent_tools(db)
+
+        # ── groups.route_prompt 已废弃：历史配置并入 host_prompt 后清空 ──
+        cursor = await db.execute("PRAGMA table_info(groups)")
+        group_cols = {row[1] for row in await cursor.fetchall()}
+        if "route_prompt" in group_cols:
+            await db.execute(
+                "UPDATE groups SET "
+                "host_prompt = CASE "
+                "WHEN COALESCE(TRIM(host_prompt), '') = '' THEN TRIM(route_prompt) "
+                "ELSE TRIM(host_prompt) || char(10) || char(10) || TRIM(route_prompt) END, "
+                "route_prompt = '' "
+                "WHERE route_prompt IS NOT NULL AND TRIM(route_prompt) <> ''"
+            )
+            await db.commit()
 
         # ── 移除 Workflow：删表，并把仍标记为 workflow 的 Agent 改回可用循环 ──
         await db.execute("DROP TABLE IF EXISTS workflows")

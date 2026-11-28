@@ -1088,7 +1088,7 @@ async function saveSubagent() {
     return;
   }
   if (!data.name) { alert('请输入名称'); return; }
-  if (!data.description) { alert('请输入描述'); return; }
+  if (!data.description) { alert('请输入描述（父 Agent 靠它判断何时委派）'); return; }
   if (!data.system_prompt.trim()) { alert('请输入系统提示词'); return; }
 
   const body = {
@@ -1136,25 +1136,73 @@ function renderGroupHostModelOptions(selectedId) {
   el.innerHTML = options.join('');
 }
 
+// 主持人依靠成员的 description 判断派发给谁，缺描述的成员无法被路由
+function agentHasDesc(agent) {
+  return !!String((agent && agent.description) || '').trim();
+}
+
+function showGroupMemberWarning(html) {
+  const el = document.getElementById('groupMemberWarning');
+  if (!el) return;
+  el.innerHTML = `<span class="member-warning-text">${html}</span>`
+    + '<button type="button" class="member-warning-close" onclick="hideGroupMemberWarning()" aria-label="关闭">&times;</button>';
+  el.classList.remove('hidden');
+}
+
+function hideGroupMemberWarning() {
+  const el = document.getElementById('groupMemberWarning');
+  if (!el) return;
+  el.classList.add('hidden');
+  el.innerHTML = '';
+}
+
+// 已勾选成员里存在缺描述的（历史群聊），提示用户补全或取消勾选
+function syncGroupMemberWarning() {
+  const missing = selectedIn('groupMembers')
+    .map(id => availableAgents.find(a => a.id === id))
+    .filter(a => a && !agentHasDesc(a));
+  if (!missing.length) {
+    hideGroupMemberWarning();
+    return;
+  }
+  showGroupMemberWarning(`<b>${missing.map(a => esc(a.name)).join('、')}</b> 未填写描述，主持人无法按描述路由到它们。请补全描述，或取消勾选后再保存。`);
+}
+
+function flashGroupMemberMissing(item) {
+  item.classList.remove('member-flash');
+  void item.offsetWidth;
+  item.classList.add('member-flash');
+}
+
 function renderGroupMemberOptions(selected = []) {
   const box = document.getElementById('groupMembers');
   if (!box) return;
   groupMemberOrder = (selected || []).slice();
+  hideGroupMemberWarning();
   if (!availableAgents.length) {
     box.innerHTML = '<div style="padding:12px;text-align:center;"><span class="hint">暂无主 Agent，请先在「主 Agent」页创建</span></div>';
     return;
   }
   const selectedSet = new Set(groupMemberOrder);
   box.innerHTML = availableAgents.map(a => {
-    const cls = selectedSet.has(a.id) ? 'skill-item selected' : 'skill-item';
-    return `<div class="${cls}" data-skill="${esc(a.id)}">
+    const hasDesc = agentHasDesc(a);
+    const cls = ['skill-item'];
+    if (selectedSet.has(a.id)) cls.push('selected');
+    if (!hasDesc) cls.push('missing-desc');
+    const descHtml = hasDesc
+      ? esc(a.description)
+      : '<span class="member-desc-warn">未填写描述 · 主持人无法路由到它</span>';
+    const title = hasDesc ? String(a.description) : '该 Agent 未填写描述，主持人无法通过描述判断是否派发给它';
+    return `<div class="${cls.join(' ')}" data-skill="${esc(a.id)}" title="${esc(title)}">
       <span class="skill-mark">&#10003;</span>
       <div class="skill-item-text">
-        <span>${esc(a.name)}</span>
-        <span class="skill-deps">${esc(a.description || '')}</span>
+        <span>${esc(a.name)}${hasDesc ? '' : '<span class="member-desc-tag">缺少描述</span>'}</span>
+        <span class="skill-deps">${descHtml}</span>
       </div>
     </div>`;
   }).join('');
+  // 历史群聊里已存在缺描述的成员时，打开即提示
+  syncGroupMemberWarning();
 }
 
 function selectedGroupMembers() {
@@ -1173,13 +1221,27 @@ function onGroupMemberClick(e) {
   if (!item) return;
   if (item.classList.contains('disabled')) return;
   const id = item.dataset.skill;
+  const isSelected = item.classList.contains('selected');
+  // 勾选前校验：缺描述的成员主持人无法路由，禁止选中
+  if (!isSelected) {
+    const agent = availableAgents.find(a => a.id === id);
+    if (agent && !agentHasDesc(agent)) {
+      // 阻止 document 级监听把该项切换为 selected
+      e.stopPropagation();
+      showGroupMemberWarning(`<b>${esc(agent.name)}</b> 还没有填写描述。主持人依靠每个成员的描述判断该把问题派发给谁，缺描述会导致路由不到它，因此无法加入群聊。请先到「主 Agent」页补全该 Agent 的描述，再回来勾选。`);
+      flashGroupMemberMissing(item);
+      return;
+    }
+  }
   // 注意：document 级监听会在冒泡到 document 时才切换 selected 类，
   // 此处为容器级监听，先于 document 执行，因此需按“即将切换后的状态”更新顺序。
-  if (item.classList.contains('selected')) {
+  if (isSelected) {
     groupMemberOrder = groupMemberOrder.filter(x => x !== id);
   } else if (!groupMemberOrder.includes(id)) {
     groupMemberOrder.push(id);
   }
+  // document 级监听同步切换 selected 后再刷新提示
+  setTimeout(syncGroupMemberWarning, 0);
 }
 
 async function loadGroupGrid() {
@@ -1223,7 +1285,7 @@ async function loadGroupGrid() {
           <span>模型 ${esc(g.host_model_id ? modelNameById(g.host_model_id) : '默认')}</span>
           <span>成员 ${members.length}</span>
           <span>轮数 ${esc(String(g.max_rounds || 3))}</span>
-          <span>每轮 ${esc(String(g.max_members_per_round || 3))} 人</span>
+          <span>每轮 ${esc(String(g.max_members_per_round || 1))} 人</span>
           <span>阈值 ${esc(Number(g.route_score_threshold ?? 0.6).toFixed(2))}</span>
           ${memberPreview}
         </div>
@@ -1252,11 +1314,10 @@ function openGroupModal(item) {
   document.getElementById('groupHostName').value = item?.host_name || '主持人';
   renderGroupHostModelOptions(item?.host_model_id || '');
   document.getElementById('groupHostPrompt').value = item?.host_prompt || '';
-  document.getElementById('groupRoutePrompt').value = item?.route_prompt || '';
   document.getElementById('groupRouteScoreThreshold').value = item?.route_score_threshold ?? 0.6;
   document.getElementById('groupSummarize').checked = !!item?.summarize;
-  document.getElementById('groupMaxRounds').value = item?.max_rounds ?? 3;
-  document.getElementById('groupMaxMembersPerRound').value = item?.max_members_per_round ?? 3;
+  document.getElementById('groupMaxRounds').value = item?.max_rounds ?? 1;
+  document.getElementById('groupMaxMembersPerRound').value = item?.max_members_per_round ?? 1;
   document.getElementById('groupShowInComposer').checked = !!item?.show_in_composer;
   document.getElementById('groupComposerSort').value = item?.composer_sort ?? 0;
   toggleGroupComposerSort();
@@ -1271,6 +1332,7 @@ function toggleGroupComposerSort() {
 
 function closeGroupModal() {
   revokeGroupAvatarPreview();
+  hideGroupMemberWarning();
   document.getElementById('groupModalOverlay').classList.remove('open');
 }
 
@@ -1297,6 +1359,14 @@ async function saveGroup() {
   if (!name) { alert('请输入群聊名称'); return; }
   const members = selectedGroupMembers();
   if (!members.length) { alert('请至少选择一个成员'); return; }
+  const missingDesc = members
+    .map(id => availableAgents.find(a => a.id === id))
+    .filter(a => a && !agentHasDesc(a));
+  if (missingDesc.length) {
+    showGroupMemberWarning(`<b>${missingDesc.map(a => esc(a.name)).join('、')}</b> 未填写描述，主持人无法按描述路由到它们。请补全描述，或取消勾选后再保存。`);
+    alert(`以下成员未填写描述，主持人无法路由到它们：\n${missingDesc.map(a => a.name).join('、')}\n请先补全描述，或取消勾选后保存。`);
+    return;
+  }
 
   const body = {
     name,
@@ -1304,15 +1374,14 @@ async function saveGroup() {
     host_name: document.getElementById('groupHostName').value.trim() || '主持人',
     host_model_id: document.getElementById('groupHostModel').value || '',
     host_prompt: document.getElementById('groupHostPrompt').value,
-    route_prompt: document.getElementById('groupRoutePrompt').value,
     route_score_threshold: (() => {
       const v = parseFloat(document.getElementById('groupRouteScoreThreshold').value);
       return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.6;
     })(),
     member_agent_ids: members,
     summarize: document.getElementById('groupSummarize').checked,
-    max_rounds: parseInt(document.getElementById('groupMaxRounds').value, 10) || 3,
-    max_members_per_round: parseInt(document.getElementById('groupMaxMembersPerRound').value, 10) || 3,
+    max_rounds: parseInt(document.getElementById('groupMaxRounds').value, 10) || 1,
+    max_members_per_round: parseInt(document.getElementById('groupMaxMembersPerRound').value, 10) || 1,
     show_in_composer: document.getElementById('groupShowInComposer').checked,
     composer_sort: parseInt(document.getElementById('groupComposerSort').value, 10) || 0,
     avatar: pendingGroupAvatarClear ? '' : currentGroupAvatarPath,

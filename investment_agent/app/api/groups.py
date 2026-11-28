@@ -14,7 +14,6 @@ class GroupEntry(BaseModel):
     host_name: str = "主持人"
     host_model_id: str = ""
     host_prompt: str = ""
-    route_prompt: str = ""
     avatar: str = ""
     member_agent_ids: list[str] = Field(default_factory=list)
     summarize: bool = False
@@ -39,7 +38,6 @@ async def create_group(body: GroupEntry):
         host_name=body.host_name,
         host_model_id=body.host_model_id,
         host_prompt=body.host_prompt,
-        route_prompt=body.route_prompt,
         member_agent_ids=body.member_agent_ids,
         summarize=body.summarize,
         max_turns=body.max_turns,
@@ -70,7 +68,6 @@ async def update_group(group_id: str, body: GroupEntry):
         host_name=body.host_name,
         host_model_id=body.host_model_id,
         host_prompt=body.host_prompt,
-        route_prompt=body.route_prompt,
         member_agent_ids=body.member_agent_ids,
         summarize=body.summarize,
         max_turns=body.max_turns,

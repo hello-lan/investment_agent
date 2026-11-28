@@ -112,7 +112,6 @@ def _row_to_dict(row) -> dict:
     d["host_name"] = d.get("host_name") or "主持人"
     d["host_model_id"] = d.get("host_model_id") or ""
     d["host_prompt"] = d.get("host_prompt") or ""
-    d["route_prompt"] = d.get("route_prompt") or ""
     d["avatar"] = d.get("avatar") or ""
     d["summarize"] = bool(d.get("summarize"))
     d["show_in_composer"] = bool(d.get("show_in_composer"))
@@ -164,7 +163,6 @@ class GroupService:
         host_name: str = "主持人",
         host_model_id: str = "",
         host_prompt: str = "",
-        route_prompt: str = "",
         member_agent_ids: list[str] | None = None,
         summarize: bool = False,
         max_turns: int = 5,
@@ -181,10 +179,10 @@ class GroupService:
         async with get_db() as db:
             await db.execute(
                 "INSERT INTO groups (id, name, description, host_name, host_model_id, "
-                "host_prompt, route_prompt, avatar, member_agent_ids, summarize, max_turns, "
+                "host_prompt, avatar, member_agent_ids, summarize, max_turns, "
                 "max_rounds, max_members_per_round, route_score_threshold, "
                 "show_in_composer, composer_sort, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     group_id,
                     name,
@@ -192,7 +190,6 @@ class GroupService:
                     host_name or "主持人",
                     host_model_id or "",
                     host_prompt or "",
-                    route_prompt or "",
                     stored_avatar or None,
                     json.dumps(member_agent_ids or [], ensure_ascii=False),
                     1 if summarize else 0,
@@ -217,7 +214,6 @@ class GroupService:
         host_name: str = "主持人",
         host_model_id: str = "",
         host_prompt: str = "",
-        route_prompt: str = "",
         member_agent_ids: list[str] | None = None,
         summarize: bool = False,
         max_turns: int = 5,
@@ -238,7 +234,7 @@ class GroupService:
                 return False
             await db.execute(
                 "UPDATE groups SET name=?, description=?, host_name=?, host_model_id=?, "
-                "host_prompt=?, route_prompt=?, avatar=?, member_agent_ids=?, summarize=?, "
+                "host_prompt=?, avatar=?, member_agent_ids=?, summarize=?, "
                 "max_turns=?, max_rounds=?, max_members_per_round=?, route_score_threshold=?, "
                 "show_in_composer=?, composer_sort=?, updated_at=? WHERE id=?",
                 (
@@ -247,7 +243,6 @@ class GroupService:
                     host_name or "主持人",
                     host_model_id or "",
                     host_prompt or "",
-                    route_prompt or "",
                     stored_avatar or None,
                     json.dumps(member_agent_ids or [], ensure_ascii=False),
                     1 if summarize else 0,

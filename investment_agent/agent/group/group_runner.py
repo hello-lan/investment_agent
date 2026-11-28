@@ -140,10 +140,10 @@ class GroupEngine:
             members=self.members,
             host_name=self.host_name,
             host_prompt=self.group.get("host_prompt") or "",
-            route_prompt=self.group.get("route_prompt") or "",
             max_rounds=self.max_rounds,
             max_members_per_round=self.max_members_per_round,
             route_score_threshold=self.route_score_threshold,
+            allow_final_reply=self.summarize,
         )
 
     # ── 生命周期 ─────────────────────────────────────────────────
@@ -193,12 +193,16 @@ class GroupEngine:
                     return
 
                 if plan.finish or not plan.handoffs:
-                    final_text = plan.reply or plan.text
                     stop_reason = "finish"
+                    # 关闭「最终答复」时丢弃主持人自己写的收尾内容，只保留成员发言；
+                    # 但本轮没有任何成员开口时仍需兜底，否则用户会拿到空回复。
+                    if self.summarize or not self._spoken_members:
+                        final_text = plan.reply or plan.text
                     if not plan.reply and plan.low_score_only:
                         # 模型本想派发但全员分数不达标：忽略 preamble 文本，让主持人自己回答
-                        final_text = await self._answer_directly(round_no)
                         stop_reason = "below_threshold"
+                        if self.summarize or not self._spoken_members:
+                            final_text = await self._answer_directly(round_no)
                     break
 
                 handoffs = plan.handoffs[: self.max_members_per_round]
@@ -739,9 +743,7 @@ class GroupEngine:
             return False
         if not self._spoken_members:
             return False
-        if stop_reason in ("max_rounds", "budget"):
-            # 被强制结束时总要给用户一个结论
-            return True
+        # 关闭「最终答复」时只保留成员发言，即使因轮次/预算被强制结束也不补总结
         return self.summarize
 
     async def _final_summary(self) -> str:

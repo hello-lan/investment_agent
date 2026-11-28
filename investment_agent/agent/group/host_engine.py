@@ -48,8 +48,18 @@ def _fmt_threshold(threshold: float) -> str:
     return text or "0"
 
 
-def _host_rules(max_rounds: int, max_members: int, threshold: float = DEFAULT_ROUTE_SCORE_THRESHOLD) -> str:
+def _host_rules(
+    max_rounds: int,
+    max_members: int,
+    threshold: float = DEFAULT_ROUTE_SCORE_THRESHOLD,
+    allow_final_reply: bool = True,
+) -> str:
     th = _fmt_threshold(threshold)
+    finish_line = (
+        "调用 finish_discussion 结束，可用 reply 给出面向用户的最终答复。"
+        if allow_final_reply
+        else "调用 finish_discussion 结束，reply 必须留空（本群只转发成员发言）。"
+    )
     return f"""
 ## 成员匹配打分
 - 派发前先对每位成员打分（0~1），只评估「用户问题与该成员职责描述的匹配度」，不考虑成员数量、轮次、人情。
@@ -66,7 +76,7 @@ def _host_rules(max_rounds: int, max_members: int, threshold: float = DEFAULT_RO
 - 每轮最多指派 {max_members} 位成员。同一轮成员并行独立作答，互相看不到对方输出。
 - 需要成员 B 基于成员 A 的结论继续时，用 include_outputs 填 A（成员名称），或把 A 的要点直接写进 instruction。
 - 每轮结束后你会收到本轮全部成员的输出。需要下钻（补充论证、交叉质疑、给出落地建议）就再发起一轮 handoff_to。
-- 覆盖充分、没有新增信息或轮次将尽时，调用 finish_discussion 结束，可用 reply 给出面向用户的最终答复。
+- 覆盖充分、没有新增信息或轮次将尽时，{finish_line}
 - 最多 {max_rounds} 轮。轮次用尽会被强制结束。
 - 不要把同一个问题重复派给同一位成员；没有新信息时不要开新轮。
 - instruction 要写成给成员的自包含任务指令：说明要回答什么、关注点、期望输出，不要只转发原始用户原话。
@@ -78,6 +88,7 @@ def build_tools_schema(
     members: list[dict],
     max_members: int = 3,
     threshold: float = DEFAULT_ROUTE_SCORE_THRESHOLD,
+    allow_final_reply: bool = True,
 ) -> list[dict]:
     """构造主持人的工具列表：handoff_to + finish_discussion。"""
     th = _fmt_threshold(threshold)
@@ -133,15 +144,23 @@ def build_tools_schema(
         {
             "name": FINISH_TOOL_NAME,
             "description": (
-                "声明本轮讨论结束，不再派发新成员。可在 reply 中给出面向用户的最终答复；"
-                "reply 留空时由系统根据成员发言生成总结。"
+                "声明本轮讨论结束，不再派发新成员。"
+                + (
+                    "可在 reply 中给出面向用户的最终答复；reply 留空时由系统根据成员发言生成总结。"
+                    if allow_final_reply
+                    else "本群已关闭主持人最终答复，reply 会被系统丢弃，请直接留空调用。"
+                )
             ),
             "input_schema": {
                 "type": "object",
                 "properties": {
                     "reply": {
                         "type": "string",
-                        "description": "可选。面向用户的最终答复（Markdown），留空则自动总结",
+                        "description": (
+                            "可选。面向用户的最终答复（Markdown），留空则自动总结"
+                            if allow_final_reply
+                            else "无需填写。本群只转发成员发言，填写也会被丢弃"
+                        ),
                     },
                     "reason": {
                         "type": "string",
@@ -193,25 +212,26 @@ class HostRouter:
         members: list[dict],
         host_name: str = "主持人",
         host_prompt: str = "",
-        route_prompt: str = "",
         max_tokens: int = 1600,
         temperature: float = 0.3,
         max_rounds: int = 3,
         max_members_per_round: int = 3,
         route_score_threshold: float = DEFAULT_ROUTE_SCORE_THRESHOLD,
+        allow_final_reply: bool = True,
     ):
         self.provider = provider
         self.members = members or []
         self.host_name = host_name or "主持人"
         self.host_prompt = (host_prompt or "").strip() or DEFAULT_HOST_PROMPT
-        self.route_prompt = (route_prompt or "").strip()
         self.max_tokens = max_tokens
         self.temperature = temperature
         self.max_rounds = max(1, int(max_rounds or 3))
         self.max_members_per_round = max(1, int(max_members_per_round or 3))
         self.route_score_threshold = self._clamp_threshold(route_score_threshold)
+        self.allow_final_reply = bool(allow_final_reply)
         self._tool_schema = build_tools_schema(
-            self.members, self.max_members_per_round, self.route_score_threshold
+            self.members, self.max_members_per_round, self.route_score_threshold,
+            allow_final_reply=self.allow_final_reply,
         )
         self._by_key: dict[str, dict] = {}
         for m in self.members:
@@ -337,8 +357,6 @@ class HostRouter:
             "你是投资研究群聊的主持人。请根据群内成员的最新发言，给用户一段简洁的总结："
             "提炼关键结论、指出分歧或数据缺口，不要重复逐条复述。使用 Markdown。"
         )
-        if self.route_prompt:
-            system += f"\n\n## 附加要求\n{self.route_prompt}"
         resp = await self.provider.chat(
             messages=[{"role": "user", "content": digest}],
             system=system,
@@ -398,10 +416,17 @@ class HostRouter:
             desc = f"：{m['description']}" if m.get("description") else ""
             lines.append(f"- {m.get('name', '')}（id: {m.get('id', '')}）{desc}")
         lines.append(_host_rules(
-            self.max_rounds, self.max_members_per_round, self.route_score_threshold
+            self.max_rounds, self.max_members_per_round,
+            self.route_score_threshold, self.allow_final_reply,
         ))
         if not for_direct_answer:
             lines.append(f"\n## 当前轮次\n第 {round_no} 轮 / 最多 {self.max_rounds} 轮。")
+        if not for_direct_answer and not self.allow_final_reply:
+            lines.append(
+                "\n## 只转发模式\n"
+                "本群已关闭主持人的最终答复：调用 finish_discussion 时 reply 必须留空，"
+                "也不要在正文里写给用户的总结或结论，成员发言会原样展示给用户。"
+            )
         lines.append(
             f"## 成员匹配阈值\n当前阈值 {_fmt_threshold(self.route_score_threshold)}"
             "（score 必须严格大于该值才会派发）。"
@@ -410,8 +435,6 @@ class HostRouter:
             lines.append(
                 "本轮是最后一轮，请在本轮结束后调用 finish_discussion（如需更多轮次说明原因）。"
             )
-        if self.route_prompt:
-            lines.append(f"\n## 附加路由规则\n{self.route_prompt}")
         return "\n".join(lines)
 
     def _render_plan_input(

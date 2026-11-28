@@ -155,7 +155,8 @@ async def _load_group_members(group: dict, storage: SqliteStorage) -> list[dict]
             "id": member_id,
             "name": row.get("name") or getattr(config, "agent_name", member_id),
             "avatar": row.get("avatar") or "",
-            "description": row.get("description") or "",
+            # 主持人把描述拼成单行成员目录，多行描述需压成一行
+            "description": " ".join((row.get("description") or "").split()),
             "config": config,
         })
     return members

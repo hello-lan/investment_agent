@@ -41,7 +41,6 @@
 .config-group-header{display:flex;align-items:center;gap:8px;padding:12px 16px;background:#fafafa;border-bottom:1px solid #eee;}
 .config-group-header .group-num{width:24px;height:24px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;color:#fff;flex-shrink:0;}
 .config-group-header .group-title{font-size:13px;font-weight:600;color:#1a1a2e;}
-.config-group-header .group-badge{font-size:10px;color:#999;font-weight:400;background:#f0f0f0;padding:1px 6px;border-radius:8px;}
 .config-group-body{padding:14px 16px;}
 .config-group-desc{font-size:12px;color:#888;margin-bottom:12px;line-height:1.6;padding:6px 10px;background:#fafafa;border-radius:6px;}
 .config-sub-block{margin-bottom:12px;padding:10px 12px;border-radius:6px;border-left:3px solid #ddd;}
@@ -58,12 +57,20 @@
 .ctx-tab-panel.active{display:block;}
 .toggle-label{display:flex;align-items:center;justify-content:space-between;gap:12px;font-weight:500;cursor:pointer;}
 .switch-text{display:flex;flex-direction:column;gap:2px;}
+.switch-text-main{display:flex;align-items:center;gap:6px;white-space:nowrap;}
+.help-icon{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border-radius:50%;border:1px solid #b9c0cb;color:#8b93a1;font-size:10px;font-weight:700;line-height:1;cursor:help;flex-shrink:0;user-select:none;transition:color 0.15s,border-color 0.15s,background 0.15s;}
+.help-icon:hover{color:#7c3aed;border-color:#7c3aed;background:#f6f2ff;}
 .switch-control{position:relative;display:inline-flex;width:46px;height:26px;flex-shrink:0;}
 .switch-control input{position:absolute;opacity:0;pointer-events:none;}
 .switch-slider{position:absolute;inset:0;border-radius:999px;background:#d0d5dd;transition:background 0.2s ease;box-shadow:inset 0 0 0 1px rgba(0,0,0,.06);}
 .switch-slider::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.2);transition:transform 0.2s ease;}
 .switch-control input:checked + .switch-slider{background:#7c3aed;}
 .switch-control input:checked + .switch-slider::after{transform:translateX(20px);}
+.composer-line{display:flex;align-items:center;gap:16px;flex-wrap:wrap;}
+.form-row .composer-toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:1 1 300px;min-width:0;margin-bottom:0;cursor:pointer;}
+.composer-sort{display:flex;align-items:center;gap:8px;flex:0 0 auto;}
+.form-row .composer-sort label{margin-bottom:0;white-space:nowrap;font-size:12px;color:#888;font-weight:400;}
+.form-row .composer-sort input{width:84px;padding:6px 8px;font-size:13px;text-align:center;}
 .hidden{display:none !important;}
 .page-tabs{display:flex;gap:0;border-bottom:1px solid #ddd;margin-bottom:16px;}
 .page-tab{padding:10px 18px;border:none;background:none;font-size:14px;color:#888;cursor:pointer;border-bottom:2px solid transparent;}
@@ -106,6 +113,12 @@
 .sa-panel{display:none;}
 .sa-panel.active{display:block;}
 
+/* 字段可见性徽章 */
+.vis-badge{display:inline-block;font-size:10px;font-weight:600;line-height:1.6;border-radius:999px;padding:0 7px;margin-left:6px;vertical-align:middle;white-space:nowrap;}
+.vis-ui{background:#f3f4f6;color:#6b7280;}
+.vis-caller{background:#e8f0fe;color:#1a56db;}
+.vis-self{background:#f6ffed;color:#389e0d;}
+
 .agent-card-head{display:flex;align-items:center;gap:10px;margin-bottom:6px;}
 .agent-card-head h3{margin-bottom:0;}
 .agent-card-avatar{width:36px;height:36px;border-radius:50%;object-fit:cover;background:#f3f4f6;flex-shrink:0;border:1px solid #eee;}
@@ -115,6 +128,20 @@
 .avatar-actions .hint{flex-basis:100%;margin-top:0;}
 .sa-row-head{display:flex;align-items:center;gap:8px;min-width:0;}
 .sa-row-avatar{width:30px;height:30px;border-radius:50%;object-fit:cover;background:#f3f4f6;border:1px solid #eee;flex-shrink:0;}
+
+/* 群聊成员：缺描述 */
+.member-warning{display:flex;align-items:flex-start;gap:8px;margin-bottom:8px;padding:8px 10px;border:1px solid #ffc9c0;border-radius:6px;background:#fff4f2;color:#b3261e;font-size:12px;line-height:1.6;}
+.member-warning .member-warning-text{flex:1;min-width:0;}
+.member-warning b{font-weight:600;}
+.member-warning-close{border:none;background:none;color:#b3261e;font-size:16px;line-height:1;padding:0 2px;cursor:pointer;opacity:.65;flex-shrink:0;}
+.member-warning-close:hover{opacity:1;}
+.member-desc-tag{display:inline-block;font-size:10px;font-weight:600;color:#b3261e;background:#fdecea;border-radius:999px;padding:1px 7px;margin-left:6px;vertical-align:middle;}
+.member-desc-warn{color:#b3261e;}
+.skill-item.missing-desc{background:#fffbfa;}
+.skill-item.missing-desc:not(.selected){cursor:not-allowed;}
+.skill-item.missing-desc:hover{background:#fdf3f1;}
+.skill-item.member-flash{animation:memberMissingFlash .7s ease;}
+@keyframes memberMissingFlash{0%,100%{background:#fffbfa;box-shadow:none;}25%,60%{background:#fdecea;box-shadow:inset 0 0 0 1px #f3b3ac;}}
 </style>
 {% endblock %}
 {% block content %}
@@ -161,11 +188,11 @@
     <div class="modal-title" id="modalTitle">新建 Agent</div>
     <input type="hidden" id="agentId">
 
-    <!-- ===== 1. 基础信息 ===== -->
+    <!-- ===== 1. 身份与指令 ===== -->
     <div class="config-group">
       <div class="config-group-header">
         <span class="group-num" style="background:#1a73e8;">1</span>
-        <span class="group-title">基础信息</span>
+        <span class="group-title">身份与指令</span>
       </div>
       <div class="config-group-body">
         <div class="form-row">
@@ -185,44 +212,54 @@
           <input type="text" id="agentName" placeholder="如：A股基本面分析师">
         </div>
         <div class="form-row">
-          <label>描述</label>
-          <input type="text" id="agentDesc" placeholder="简短描述这个 Agent 的用途">
+          <label>描述<span class="vis-badge vis-ui">界面可见</span><span class="vis-badge vis-caller">群聊主持人可见</span></label>
+          <textarea id="agentDesc" rows="3" style="width:100%;border:1px solid #ddd;border-radius:6px;padding:9px 12px;font-size:14px;outline:none;font-family:inherit;resize:vertical;" placeholder="我做什么 + 什么问题该找我 + 我不做什么。例：A股消费行业财报与估值分析，擅长毛利率、现金流、同业对比"></textarea>
+          <div class="hint">对外名片：单聊时本 Agent 自己看不到这句话；把它加入群聊后，主持人才会读它并据此派发。</div>
         </div>
         <div class="form-row">
-          <label class="toggle-label">
+          <label>系统提示词<span class="vis-badge vis-self">仅本 Agent 可见</span></label>
+          <textarea id="agentPrompt" rows="6" style="width:100%;border:1px solid #ddd;border-radius:6px;padding:9px 12px;font-size:14px;outline:none;font-family:inherit;resize:vertical;" placeholder="定义 Agent 的角色、能力和行为规范..."></textarea>
+          <div class="hint">对内指令：作为 system 消息发给本 Agent。引擎还会在其后自动追加项目路径、文件访问边界、已挂载 Subagent 与可用技能目录。</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== 2. 展示 ===== -->
+    <div class="config-group">
+      <div class="config-group-header">
+        <span class="group-num" style="background:#607d8b;">2</span>
+        <span class="group-title">展示</span>
+      </div>
+      <div class="config-group-body">
+        <div class="form-row composer-line">
+          <label class="toggle-label composer-toggle">
             <span class="switch-text">
-              显示在聊天快捷栏
-              <span class="hint" style="margin-top:2px;">开启后，该 Agent 会出现在聊天输入框上方，点击即可切换。</span>
+              <span class="switch-text-main">显示在聊天快捷栏<span class="help-icon" title="开启后，该 Agent 会出现在聊天输入框上方，点击即可切换。" onclick="event.preventDefault();event.stopPropagation();">?</span></span>
             </span>
             <span class="switch-control">
               <input type="checkbox" id="agentShowInComposer" onchange="toggleComposerSort()">
               <span class="switch-slider"></span>
             </span>
           </label>
-        </div>
-        <div class="form-row hidden" id="agentComposerSortRow">
-          <label>快捷栏排序</label>
-          <input type="number" id="agentComposerSort" value="0" step="1">
-          <div class="hint">数字小的排在前面，相同则按创建时间。</div>
+          <div class="composer-sort hidden" id="agentComposerSortRow">
+            <label>排序</label>
+            <input type="number" id="agentComposerSort" value="0" step="1" title="数字小的排在前面，相同则按创建时间">
+          </div>
         </div>
       </div>
     </div>
 
-    <!-- ===== 2. 模型与提示词 ===== -->
+    <!-- ===== 3. 运行参数 ===== -->
     <div class="config-group">
       <div class="config-group-header">
-        <span class="group-num" style="background:#ea4335;">2</span>
-        <span class="group-title">模型与提示词</span>
+        <span class="group-num" style="background:#ea4335;">3</span>
+        <span class="group-title">运行参数</span>
       </div>
       <div class="config-group-body">
         <div class="form-row">
           <label>模型</label>
           <select id="agentModel"></select>
           <div class="hint">在<a href="/model" style="color:#1a1a2e">模型</a>管理可用模型</div>
-        </div>
-        <div class="form-row">
-          <label>系统提示词</label>
-          <textarea id="agentPrompt" rows="6" style="width:100%;border:1px solid #ddd;border-radius:6px;padding:9px 12px;font-size:14px;outline:none;font-family:inherit;resize:vertical;" placeholder="定义 Agent 的角色、能力和行为规范..."></textarea>
         </div>
         <div class="form-row-2col">
           <div class="form-row">
@@ -238,10 +275,10 @@
       </div>
     </div>
 
-    <!-- ===== 3. Skill / 工具 / Subagent ===== -->
+    <!-- ===== 4. Skill / 工具 / Subagent ===== -->
     <div class="config-group">
       <div class="config-group-header">
-        <span class="group-num" style="background:#34a853;">3</span>
+        <span class="group-num" style="background:#34a853;">4</span>
         <span class="group-title">Skill / 工具 / Subagent</span>
       </div>
       <div class="config-group-body">
@@ -260,10 +297,10 @@
       </div>
     </div>
 
-    <!-- ===== 4. Loop 类型 ===== -->
+    <!-- ===== 5. Loop 类型 ===== -->
     <div class="config-group">
       <div class="config-group-header">
-        <span class="group-num" style="background:#9c27b0;">4</span>
+        <span class="group-num" style="background:#9c27b0;">5</span>
         <span class="group-title">Loop 类型</span>
       </div>
       <div class="config-group-body">
@@ -279,10 +316,10 @@
       </div>
     </div>
 
-    <!-- ===== 5. 上下文管理 ===== -->
+    <!-- ===== 6. 上下文管理 ===== -->
     <div class="config-group">
       <div class="config-group-header">
-        <span class="group-num" style="background:#e65100;">5</span>
+        <span class="group-num" style="background:#e65100;">6</span>
         <span class="group-title">上下文管理</span>
       </div>
       <div class="config-group-body">
@@ -456,12 +493,14 @@
           </div>
         </div>
         <div class="form-row">
-          <label>描述 *</label>
-          <textarea id="subagentDesc" rows="2" style="width:100%;border:1px solid #ddd;border-radius:6px;padding:8px 10px;font-size:13px;outline:none;font-family:inherit;resize:vertical;" placeholder="写清何时应调用此 Subagent..."></textarea>
+          <label>描述 *<span class="vis-badge vis-caller">父 Agent 可见</span></label>
+          <textarea id="subagentDesc" rows="2" style="width:100%;border:1px solid #ddd;border-radius:6px;padding:8px 10px;font-size:13px;outline:none;font-family:inherit;resize:vertical;" placeholder="写清「什么情况下调用我」。父 Agent 只看得到这句话，看不到下面的系统提示词。"></textarea>
+          <div class="hint">该文本会作为工具 description 暴露给父模型，并出现在父 Agent system prompt 的「已挂载 Subagent」段。</div>
         </div>
         <div class="form-row">
-          <label>系统提示词 *</label>
+          <label>系统提示词 *<span class="vis-badge vis-self">仅本 Subagent 可见</span></label>
           <textarea id="subagentPrompt" rows="5" style="width:100%;border:1px solid #ddd;border-radius:6px;padding:8px 10px;font-size:13px;outline:none;font-family:inherit;resize:vertical;" placeholder="定义子 Agent 角色与执行规范..."></textarea>
+          <div class="hint">只有在被委派后，子 Agent 自己会读到；父 Agent 完全看不到。</div>
         </div>
         <div class="form-row" style="margin-bottom:0;">
           <label>Tools / Skills</label>
@@ -525,7 +564,7 @@
       </div>
 
       <div class="sa-panel" id="saPanelMarkdown">
-        <p class="sa-md-hint">YAML frontmatter + 正文为 system_prompt。保存前会自动解析回表单字段。</p>
+        <p class="sa-md-hint">YAML frontmatter + 正文为 system_prompt。<b>description</b> 是给父模型判断何时委派的名片（父 Agent 可见），正文是给子 Agent 自己的指令（父 Agent 看不到）。保存前会自动解析回表单字段。</p>
         <textarea id="subagentMarkdown" class="sa-md-editor" spellcheck="false" placeholder="---&#10;name: report_reader&#10;description: ...&#10;tools: read_file, search_text&#10;skills:&#10;model:&#10;---&#10;你是一个..."></textarea>
       </div>
     </div>
@@ -570,8 +609,8 @@
             <input type="text" id="groupName" placeholder="如：A股圆桌会议">
           </div>
           <div class="form-row">
-            <label>描述</label>
-            <input type="text" id="groupDescription" placeholder="简短描述这个群聊的用途">
+            <label>描述<span class="vis-badge vis-ui">仅界面可见</span></label>
+            <input type="text" id="groupDescription" placeholder="简短描述这个群聊的用途（仅界面展示，模型不读取）">
           </div>
           <div class="form-row">
             <label class="toggle-label">
@@ -613,12 +652,8 @@
             </div>
           </div>
           <div class="form-row">
-            <label>系统提示词（路由规则）</label>
-            <textarea id="groupHostPrompt" rows="5" style="width:100%;border:1px solid #ddd;border-radius:6px;padding:9px 12px;font-size:13px;outline:none;font-family:inherit;resize:vertical;" placeholder="定义主持人的路由策略：如何选择成员、何时自己作答、如何转述成员发言..."></textarea>
-          </div>
-          <div class="form-row">
-            <label>附加路由规则</label>
-            <textarea id="groupRoutePrompt" rows="3" style="width:100%;border:1px solid #ddd;border-radius:6px;padding:9px 12px;font-size:13px;outline:none;font-family:inherit;resize:vertical;" placeholder="可选。追加到系统提示词之后，用于补充路由偏好，例如某类问题优先交给某位成员"></textarea>
+            <label>系统提示词（路由规则）<span class="vis-badge vis-self">仅主持人模型可见</span><span class="hint" style="display:inline;margin-left:8px;">未填写则使用默认的系统提示词（输入框占位符即默认内容）</span></label>
+            <textarea id="groupHostPrompt" rows="7" style="width:100%;border:1px solid #ddd;border-radius:6px;padding:9px 12px;font-size:13px;outline:none;font-family:inherit;resize:vertical;" placeholder="{{ default_host_prompt }}"></textarea>
           </div>
           <div class="form-row">
             <label>成员匹配阈值</label>
@@ -637,8 +672,9 @@
         <div class="config-group-body">
           <div class="form-row">
             <label>选择成员</label>
+            <div id="groupMemberWarning" class="member-warning hidden" role="alert"></div>
             <div id="groupMembers" class="skill-list"></div>
-            <div class="hint">成员按勾选顺序依次发言；每个成员使用其自身 Agent 的模型、提示词、工具与技能。</div>
+            <div class="hint">成员按勾选顺序依次发言；每个成员使用其自身 Agent 的模型、提示词、工具与技能。主持人依靠每个成员的「描述」判断该派发给谁，未填写描述的 Agent 无法被选中加入群聊。成员的「描述」请在 Agent 配置页填写，供主持人路由使用。</div>
           </div>
         </div>
       </div>
@@ -654,7 +690,7 @@
             <label class="toggle-label">
               <span class="switch-text">
                 最终答复
-                <span class="hint" style="margin-top:2px;">开启后，主持人结束讨论时若未自行给出答复，会先生成一段总结；关闭则只保留成员发言。</span>
+                <span class="hint" style="margin-top:2px;">开启后，主持人结束讨论时会给出面向用户的最终答复（含自己撰写的答复与收尾总结）；关闭则只保留成员发言，仅当全场没有任何成员发言时才兜底作答。</span>
               </span>
               <span class="switch-control">
                 <input type="checkbox" id="groupSummarize">
@@ -664,12 +700,12 @@
           </div>
           <div class="form-row">
             <label>最大讨论轮数</label>
-            <input type="number" id="groupMaxRounds" min="1" max="20" step="1" value="3">
+            <input type="number" id="groupMaxRounds" min="1" max="20" step="1" value="1">
             <div class="hint">单次用户输入内，主持人最多派发几轮；每轮结束后会复查成员输出再决定是否继续</div>
           </div>
           <div class="form-row">
             <label>每轮最多成员数</label>
-            <input type="number" id="groupMaxMembersPerRound" min="1" max="10" step="1" value="3">
+            <input type="number" id="groupMaxMembersPerRound" min="1" max="10" step="1" value="1">
             <div class="hint">同一轮被指派的成员并行独立作答，互相看不到对方输出</div>
           </div>
         </div>
@@ -684,5 +720,5 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script src="/static/js/agents.js?v=8"></script>
+<script src="/static/js/agents.js?v=12"></script>
 {% endblock %}

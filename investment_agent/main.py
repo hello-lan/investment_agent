@@ -16,6 +16,7 @@ from .app.api.observability import router as observability_router
 from .app.api.tools import router as tools_router
 from .app.api.stock_dashboard import router as stock_dashboard_router
 from .agent.skills.loader import init_skills_dir
+from .agent.group.host_engine import DEFAULT_HOST_PROMPT
 from .agent.tools.http_retrieve import set_instance_loaders
 from .agent.tools.run_command import set_project_root
 from .app.services.tool_instances import get_tool_instance, list_tool_instances
@@ -79,7 +80,15 @@ async def index(request: Request):
 
 @app.get("/agents")
 async def agents_page(request: Request):
-    return templates.TemplateResponse("agents.html", {"request": request, "tabs": TABS, "active_tab": "Agent"})
+    return templates.TemplateResponse(
+        "agents.html",
+        {
+            "request": request,
+            "tabs": TABS,
+            "active_tab": "Agent",
+            "default_host_prompt": DEFAULT_HOST_PROMPT,
+        },
+    )
 
 
 @app.get("/skills")
