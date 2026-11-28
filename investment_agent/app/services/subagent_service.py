@@ -75,6 +75,7 @@ def _row_to_dict(row) -> dict:
     d["model_id"] = d.get("model_id") or ""
     d["runtime_config"] = _parse_runtime_config(d.get("runtime_config"))
     d["builtin"] = False
+    d["dynamic"] = False
     return d
 
 

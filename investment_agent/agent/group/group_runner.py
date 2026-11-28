@@ -10,6 +10,7 @@
 设计约束：
 - 主持人不是 ReAct 引擎，只做单次 planning/总结 LLM 调用
 - 成员是完整 ReAct 引擎，复用 `AgentRunner` 的构建逻辑
+- 群聊不设总额度：每个成员按自己 Agent 配置的 token_budget 独立运行并自行熔断
 - 群聊共享一个 session_id，消息按 speaker 打标签落库
 - `GroupEngine` 对 TaskManager 暴露与 `BaseLoopEngine` 兼容的接口
 """
@@ -17,7 +18,6 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import logging
 import os
 import re
@@ -56,22 +56,8 @@ _MEMBER_FORWARD_TYPES = {
 _MAX_MEMBER_CONTEXT_CHARS = 60_000
 _MEMBER_HISTORY_LIMIT = 4          # 注入成员自身历史的条数上限
 _REFERENCE_MAX_CHARS = 6_000       # 单条被引用成员输出的字符上限
-_FINAL_RESERVE_TOKENS = 8_000      # 收尾总结预留额度
-_DEFAULT_GROUP_TOKEN_BUDGET = 200_000
 _DEFAULT_MAX_ROUNDS = 3
 _DEFAULT_MAX_MEMBERS_PER_ROUND = 3
-_MIN_MEMBER_TOKEN_BUDGET = 50_000  # 成员单轮最低预算，避免被平均后过小
-
-
-def _resolve_group_token_budget() -> int:
-    """会话级总 token 预算（单次用户输入的整轮群聊上限）。"""
-    try:
-        from ...config import get_settings
-
-        value = get_settings().get("engine", {}).get("group_token_budget")
-        return int(value) if value else _DEFAULT_GROUP_TOKEN_BUDGET
-    except Exception:  # noqa: BLE001
-        return _DEFAULT_GROUP_TOKEN_BUDGET
 
 
 def _as_positive_int(value: Any, default: int) -> int:
@@ -178,7 +164,6 @@ class GroupEngine:
         )
         self.summarize = bool(self.group.get("summarize"))
         self.temperature = 0.3
-        self.token_budget = _resolve_group_token_budget()
         self.route_score_threshold = HostRouter._clamp_threshold(
             self.group.get("route_score_threshold")
         )
@@ -248,10 +233,6 @@ class GroupEngine:
                 if self.interrupted:
                     yield self._interrupted_event()
                     return
-                if self._budget_exceeded():
-                    yield self._budget_event(self._rounds_used)
-                    stop_reason = "budget"
-                    break
 
                 self._rounds_used += 1
                 round_no = self._rounds_used
@@ -360,12 +341,6 @@ class GroupEngine:
                     "round": self._rounds_used,
                     "message": f"已达最大讨论轮数 {self.max_rounds}，停止派发。",
                 }
-            elif stop_reason == "budget":
-                yield {
-                    "type": EventType.GROUP_NOTICE,
-                    "round": self._rounds_used,
-                    "message": "Token 预算已用尽，提前结束讨论。",
-                }
 
             if not final_text and self._should_emit_final(stop_reason):
                 final_text = await self._final_summary()
@@ -426,7 +401,6 @@ class GroupEngine:
             tasks.append(asyncio.ensure_future(
                 self._member_worker(
                     member, handoff, queue, delegate_id, round_no,
-                    member_count=len(handoffs),
                 )
             ))
 
@@ -458,7 +432,7 @@ class GroupEngine:
 
     async def _member_worker(
         self, member: dict, handoff: dict, queue: "asyncio.Queue[dict]",
-        delegate_id: str, round_no: int, *, member_count: int = 1,
+        delegate_id: str, round_no: int,
     ) -> None:
         """单个成员的并行执行单元：所有产出都投递到同一队列。"""
         speaker = member["id"]
@@ -474,7 +448,6 @@ class GroupEngine:
                 delegate_id=delegate_id,
                 round_no=round_no,
                 text_parts=text_parts,
-                member_count=member_count,
             ):
                 event_type = str(event.get("type") or "")
                 if event_type == "sub_error":
@@ -517,7 +490,6 @@ class GroupEngine:
     async def _run_member_turn(
         self, member: dict, handoff: dict, *,
         delegate_id: str, round_no: int, text_parts: list[str],
-        member_count: int = 1,
     ) -> AsyncGenerator[dict, None]:
         """执行单个成员引擎，只产出事件（不落库、不写时间线）。"""
         speaker = member["id"]
@@ -540,29 +512,8 @@ class GroupEngine:
             )
             return
 
-        # 群聊以 group_token_budget 为准：按同轮人数均分剩余额度后下发给成员。
-        # 直接用 agent 级 token_budget 会让「多次检索」的成员在几轮工具调用后就被掐断。
-        member_budget = self._member_token_budget(member_count)
-        if member_budget <= 0:
-            yield {
-                "type": "sub_error",
-                "round": round_no,
-                "speaker": speaker,
-                "speaker_name": speaker_name,
-                "avatar": avatar,
-                "delegate_id": delegate_id,
-                "message": f"群聊 token 预算已耗尽，跳过成员 {speaker_name}",
-            }
-            yield self._member_end_event(
-                speaker, speaker_name, avatar, delegate_id, error=True, round_no=round_no,
-            )
-            return
-        if dataclasses.is_dataclass(config):
-            config = dataclasses.replace(config, token_budget=member_budget)
-        else:  # pragma: no cover - 兼容非 dataclass 实现
-            config.token_budget = member_budget
-
-        used = self.total_input_tokens + self.total_output_tokens
+        # 群聊不设总额度：每个成员按自己 Agent 配置的 token_budget 独立执行。
+        member_budget = _as_positive_int(getattr(config, "token_budget", None), 0)
         yield {
             "type": EventType.BUDGET_STATUS,
             "round": round_no,
@@ -571,8 +522,8 @@ class GroupEngine:
             "avatar": avatar,
             "delegate_id": delegate_id,
             "budget": member_budget,
-            "total_used": used,
-            "remaining": max(0, self.token_budget - used),
+            "total_used": 0,
+            "remaining": member_budget,
         }
 
         # 目录名不能带 `:`（Windows 非法字符），逻辑 session_id 与磁盘目录解耦
@@ -874,8 +825,6 @@ class GroupEngine:
         return self.summarize
 
     async def _final_summary(self) -> str:
-        if not self._can_spend_final():
-            return ""
         try:
             text, resp = await self._router.summarize(self.timeline, self._spoken_members)
         except Exception:  # noqa: BLE001
@@ -895,11 +844,6 @@ class GroupEngine:
         self._absorb_response(resp)
         self._llm_calls += 1
         return text
-
-    def _can_spend_final(self) -> bool:
-        """收尾总结单独留一点额度，避免预算刚好用尽时静默结束。"""
-        used = self.total_input_tokens + self.total_output_tokens
-        return used < self.token_budget + _FINAL_RESERVE_TOKENS
 
     # ── 持久化 ───────────────────────────────────────────────────
 
@@ -952,36 +896,6 @@ class GroupEngine:
         self.total_cache_creation_tokens += int(
             getattr(engine, "total_cache_creation_tokens", 0) or 0
         )
-
-    def _member_token_budget(self, member_count: int = 1) -> int:
-        """为单个群成员分配本轮 token 预算。
-
-        群聊以 `group_token_budget` 为准：把剩余额度按同轮并行人数均分，
-        并保留最低额度，避免成员在几次检索后就被 token 预算掐断。
-        群定义里可用 `member_token_budget` 显式覆盖单成员上限。
-        """
-        used = self.total_input_tokens + self.total_output_tokens
-        remaining = self.token_budget - used
-        if remaining <= 0:
-            return 0
-        override = _as_positive_int(self.group.get("member_token_budget"), 0)
-        if override > 0:
-            return min(override, remaining)
-        share = remaining // max(1, member_count)
-        return min(remaining, max(_MIN_MEMBER_TOKEN_BUDGET, share))
-
-    def _budget_exceeded(self) -> bool:
-        return (self.total_input_tokens + self.total_output_tokens) >= self.token_budget
-
-    def _budget_event(self, round_no: int | None = None) -> dict:
-        used = self.total_input_tokens + self.total_output_tokens
-        return {
-            "type": EventType.BUDGET_STATUS,
-            "round": round_no,
-            "total_used": used,
-            "budget": self.token_budget,
-            "remaining": max(0, self.token_budget - used),
-        }
 
     def _done_event(self) -> dict:
         total_in = self.total_input_tokens

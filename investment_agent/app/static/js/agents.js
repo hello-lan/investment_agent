@@ -652,8 +652,8 @@ function fillEngineFields(cfg) {
   maxSubagentDepth.value = cfg.max_subagent_depth ?? 3;
   document.getElementById('agentMaxSubagentDepthVal').textContent = cfg.max_subagent_depth ?? 3;
   if (maxParallel) {
-    maxParallel.value = cfg.max_parallel_subagents ?? 3;
-    document.getElementById('agentMaxParallelSubagentsVal').textContent = cfg.max_parallel_subagents ?? 3;
+    maxParallel.value = cfg.max_parallel_subagents ?? 5;
+    document.getElementById('agentMaxParallelSubagentsVal').textContent = cfg.max_parallel_subagents ?? 5;
   }
   document.getElementById('agentOffloadThreshold').value = cfg.offload_threshold ?? '';
   document.getElementById('agentOffloadStrategy').value = cfg.offload_summary_strategy || 'truncate';
@@ -743,7 +743,7 @@ async function saveAgent(){
   const engineSubagentTokenBudget = subagentBlock.token_budget ?? null;
   const engineLoopThreshold = parseInt(document.getElementById('agentLoopThreshold').value) || 3;
   const maxSubagentDepth = parseInt(document.getElementById('agentMaxSubagentDepth').value) || 3;
-  const maxParallelSubagents = parseInt(document.getElementById('agentMaxParallelSubagents').value) || 3;
+  const maxParallelSubagents = parseInt(document.getElementById('agentMaxParallelSubagents').value) || 5;
 
   const offloadThreshold = toNullableInt(document.getElementById('agentOffloadThreshold').value);
   const offloadStrategy = document.getElementById('agentOffloadStrategy').value;
@@ -898,6 +898,7 @@ function formatSubagentMarkdown(item) {
     `skills: ${skills}`,
     `model: ${model}`,
   ];
+  if (item?.dynamic) lines.push('dynamic: true');
   const rc = item?.runtime_config && typeof item.runtime_config === 'object' ? item.runtime_config : {};
   if (rc.token_budget != null) lines.push(`token_budget: ${rc.token_budget}`);
   if (rc.max_single_turn_output_tokens != null) {

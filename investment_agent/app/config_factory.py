@@ -260,6 +260,16 @@ async def load_agent_run_config(
                 # 模型无效时回退继承主 Agent
                 sa["_provider"] = None
 
+    # 自动追加内置通用委派入口：Agent 无需手动挂载即可动态委派
+    if engine_params["max_subagent_depth"] >= 1:
+        from .services.subagent_seed import GENERIC_SUBAGENT_NAME, get_builtin
+
+        mounted_names = {sa.get("name") for sa in mounted_subagents}
+        if GENERIC_SUBAGENT_NAME not in mounted_names:
+            generic = get_builtin(GENERIC_SUBAGENT_NAME)
+            if generic:
+                mounted_subagents.append(generic)
+
     return AgentRunConfig(
         provider=provider,
         model_name=provider.model,

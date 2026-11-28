@@ -15,6 +15,9 @@ logger = logging.getLogger(__name__)
 
 BUILTIN_ID_PREFIX = "builtin:"
 
+# 通用委派定义名（调用期动态传入 skills / tools / output_path）
+GENERIC_SUBAGENT_NAME = "delegate_task"
+
 _FRONTMATTER_RE = re.compile(
     r"^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$",
 )
@@ -71,6 +74,11 @@ def _unquote_yaml_scalar(raw: str) -> str:
     return text
 
 
+def _parse_bool(raw: str | None) -> bool:
+    text = str(raw or "").strip().lower()
+    return text in ("true", "1", "yes", "on")
+
+
 def _parse_csv_list(raw: str | None) -> list[str]:
     if not raw:
         return []
@@ -106,6 +114,7 @@ def parse_subagent_markdown(text: str) -> dict:
         "tools": _parse_csv_list(fields.get("tools")),
         "skills": _parse_csv_list(fields.get("skills")),
         "model_id": (fields.get("model") or fields.get("model_id") or "").strip(),
+        "dynamic": _parse_bool(fields.get("dynamic")),
         "runtime_config": extract_runtime_config_from_frontmatter(fields),
         "system_prompt": body.lstrip("\r\n"),
     }
@@ -134,6 +143,7 @@ def _build_builtin_entry(parsed: dict) -> dict:
         "model_id": parsed.get("model_id") or "",
         "tools": list(parsed.get("tools") or []),
         "skills": list(parsed.get("skills") or []),
+        "dynamic": bool(parsed.get("dynamic")),
         "runtime_config": dict(parsed.get("runtime_config") or {}),
         "builtin": True,
         "created_at": None,

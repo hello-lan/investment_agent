@@ -9,7 +9,7 @@ from .constants import OffloadSummaryStrategy, LoopMode
 
 # ── 默认值常量（全局单一来源，避免多文件硬编码）──────────────────────────
 SUBAGENT_WORKSPACE_DIR_DEFAULT = "data/tmp/subagents"
-MAX_PARALLEL_SUBAGENTS_DEFAULT = 3
+MAX_PARALLEL_SUBAGENTS_DEFAULT = 5
 
 
 @dataclass
