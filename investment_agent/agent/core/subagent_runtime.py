@@ -2,18 +2,26 @@
 
 主 Agent 挂载的每个定义暴露为独立工具；调用时创建隔离子引擎，
 仅以委托 task 为起点，最终摘要回主对话。
+
+`dynamic` 定义（通用委派入口 `delegate_task`）在调用期接受
+`skills` / `tools` / `output_path`：引擎裁剪到父 Agent 已授权的子集，
+复杂任务的完整结果落盘，摘要里带回 `artifact:` 路径。
 """
 
 from __future__ import annotations
 
 import logging
+import os
+import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import AsyncGenerator
 
 from ..config import EngineConfig
 from ..prompts import OFFLOAD_AWARE_PROMPT, defined_subagent_preamble, skill_quick_reference
 from ..constants import EventType, LoopMode
+from ..paths import safe_dirname
 from ...config import ROOT_DIR
 from .subagent_config import (
     build_child_runtime_compressor,
@@ -22,6 +30,7 @@ from .subagent_config import (
 
 _log = logging.getLogger(__name__)
 _SUBAGENT_TYPE = "subagent"
+_DEFAULT_ARTIFACT_NAME = "result.md"
 
 
 @dataclass
@@ -29,25 +38,46 @@ class DefinedSubagentRequest:
     definition: dict
     task: str
     expected_output: str | None = None
+    artifact_path: str | None = None  # 子 Agent 落盘完整结果的路径
+    notes: list[str] = field(default_factory=list)  # 授权裁剪 / 路径回退提示
 
 
 def build_subagent_tool_schema(definition: dict) -> dict:
     """将用户定义转为 Anthropic tool schema。"""
+    properties: dict = {
+        "task": {
+            "type": "string",
+            "description": "交给该子Agent的完整委托说明，须自包含。",
+        },
+    }
+    if definition.get("dynamic"):
+        properties["skills"] = {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "要挂载的 skill 名列表；只能从父 Agent 已启用 skill 中选择。",
+        }
+        properties["tools"] = {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "子 Agent 可用的工具名列表；只能从父 Agent 已注册工具中选择；缺省用内置默认工具。",
+        }
+        properties["output_path"] = {
+            "type": "string",
+            "description": (
+                "可选。子 Agent 落盘完整结果的路径，必须在 data/ 下；"
+                "缺省为 data/tmp/subagents/<父会话>/<委派ID>/result.md。"
+            ),
+        }
+    properties["expected_output"] = {
+        "type": "string",
+        "description": "期望返回的结果形式（可选）。",
+    }
     return {
         "name": definition["name"],
         "description": definition.get("description") or f"委派给子Agent {definition['name']}",
         "input_schema": {
             "type": "object",
-            "properties": {
-                "task": {
-                    "type": "string",
-                    "description": "交给该子Agent的完整委托说明，须自包含。",
-                },
-                "expected_output": {
-                    "type": "string",
-                    "description": "期望返回的结果形式（可选）。",
-                },
-            },
+            "properties": properties,
             "required": ["task"],
         },
     }
@@ -98,7 +128,136 @@ def _build_user_prompt(request: DefinedSubagentRequest) -> str:
     parts = [f"任务说明：\n{request.task.strip()}"]
     if request.expected_output and request.expected_output.strip():
         parts.append(f"期望输出：\n{request.expected_output.strip()}")
+    if request.notes:
+        parts.append("委派提示：\n" + "\n".join(f"- {note}" for note in request.notes))
     return "\n\n".join(parts)
+
+
+def _to_rel_path(path: str) -> str:
+    """绝对路径转相对项目根的 posix 路径（失败时原样返回）。"""
+    try:
+        return Path(path).resolve().relative_to(Path(ROOT_DIR).resolve()).as_posix()
+    except Exception:
+        return str(path).replace(os.sep, "/")
+
+
+def _normalize_name_list(raw) -> list[str]:
+    """把模型传入的 skills/tools 规范成去重字符串列表。"""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = raw.replace("，", ",").split(",")
+    if not isinstance(raw, (list, tuple, set)):
+        return []
+    result: list[str] = []
+    for item in raw:
+        text = str(item or "").strip()
+        if text and text not in result:
+            result.append(text)
+    return result
+
+
+def _resolve_dynamic_definition(
+    parent, definition: dict, tc_input: dict,
+) -> tuple[dict, list[str]]:
+    """合并调用期 skills/tools，并裁剪到父 Agent 已授权子集。"""
+    resolved = dict(definition)
+    notes: list[str] = []
+    name = str(resolved.get("name") or "")
+
+    allowed_skills = set(getattr(parent, "_allowed_skill_names", set()) or set())
+    base_skills = _normalize_name_list(definition.get("skills"))
+    requested_skills = _normalize_name_list(tc_input.get("skills"))
+    if requested_skills:
+        dropped = [n for n in requested_skills if n not in allowed_skills]
+        kept = [n for n in requested_skills if n in allowed_skills]
+        if dropped:
+            notes.append("未授权的 skill 已忽略：" + "、".join(dropped))
+        skills = kept or [n for n in base_skills if n in allowed_skills]
+    else:
+        skills = [n for n in base_skills if n in allowed_skills]
+    resolved["skills"] = skills
+
+    parent_tools = set(getattr(parent, "tool_handlers", {}) or {})
+    forbidden = set(getattr(parent, "_mounted_subagent_names", set()) or set())
+    forbidden.update({"Skill", name})
+    base_tools = _normalize_name_list(definition.get("tools"))
+    requested_tools = _normalize_name_list(tc_input.get("tools"))
+    if requested_tools:
+        kept = [n for n in requested_tools if n in parent_tools and n not in forbidden]
+        dropped = [n for n in requested_tools if n not in parent_tools or n in forbidden]
+        if dropped:
+            notes.append("未授权或不可用的工具已忽略：" + "、".join(dropped))
+        tools = kept
+    else:
+        tools = [n for n in base_tools if n in parent_tools and n not in forbidden]
+    resolved["tools"] = tools
+    return resolved, notes
+
+
+def _resolve_artifact_path(
+    parent, tc_input: dict, subagent_id: str,
+) -> tuple[str, str | None]:
+    """解析 artifact 路径；显式路径非法时回退缺省并返回提示。"""
+    workspace = str(
+        getattr(parent, "subagent_workspace_dir", "data/tmp/subagents")
+        or "data/tmp/subagents"
+    )
+    default_dir = os.path.join(
+        ROOT_DIR, workspace,
+        safe_dirname(getattr(parent, "session_id", "") or "session"),
+        subagent_id,
+    )
+    default_path = os.path.join(default_dir, _DEFAULT_ARTIFACT_NAME)
+
+    raw = str(tc_input.get("output_path") or "").strip()
+    if not raw:
+        return default_path, None
+    try:
+        normalized = raw.replace("\\", "/")
+        is_abs = os.path.isabs(normalized) or (
+            len(normalized) > 1 and normalized[1] == ":"
+        )
+        if not is_abs and not normalized.startswith("data/"):
+            raise ValueError("必须是 data/ 下的相对路径")
+        from ..tools.file_scope_policy import FileScopePolicy
+
+        path = str(FileScopePolicy.check_write_path(normalized))
+        if os.path.isdir(path):
+            raise ValueError("输出路径是目录")
+        return path, None
+    except Exception as exc:
+        note = (
+            f"指定的 output_path 不可用（{exc}），已回退到 "
+            f"{_to_rel_path(default_path)}"
+        )
+        _log.warning("[Subagent] artifact 路径回退: %s", note)
+        return default_path, note
+
+
+def _artifact_instruction(artifact_path: str | None) -> str:
+    if not artifact_path:
+        return ""
+    rel = _to_rel_path(artifact_path)
+    return (
+        "\n\n## 交付方式\n"
+        f"复杂任务把完整结果写入 `{rel}`（推荐输出路径），"
+        f"聊天回复只留摘要，并在末尾附一行 `artifact: {rel}`。"
+        "短任务不必写文件。\n"
+    )
+
+
+def _published_artifact(request: DefinedSubagentRequest) -> str | None:
+    """子 Agent 已写出非空 artifact 时返回其相对路径。"""
+    path = request.artifact_path
+    if not path:
+        return None
+    try:
+        if os.path.isfile(path) and os.path.getsize(path) > 0:
+            return _to_rel_path(path)
+    except OSError:
+        return None
+    return None
 
 
 def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: str):
@@ -166,11 +325,23 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
     all_skill_names = expand_with_dependencies(skill_names) if skill_names else []
     # 工具只认定义里的 tools（Markdown frontmatter / 数据库），不补默认写工具
     tool_names = set(definition.get("tools") or [])
-    tool_names -= {"Subagent"}
+    # 第二道防护：子 Agent 永远是叶子，不能拿到任何委派类工具
+    delegation_names = set(getattr(parent, "_mounted_subagent_names", set()) or set())
+    tool_names -= {"Subagent", "Skill"} | delegation_names
+    tool_names.discard(str(definition.get("name") or ""))
 
-    scope = FileScopePolicy.for_main_agent(skill_names=all_skill_names)
+    artifact_dir = (
+        os.path.dirname(request.artifact_path) if request.artifact_path else None
+    )
+    scope = FileScopePolicy.for_main_agent(
+        skill_names=all_skill_names,
+        output_path=request.artifact_path,
+        workspace_root=artifact_dir,
+    )
     include_write = bool(tool_names & {"write_file", "run_command", "run_python_script"})
     child._system_prompt += scope.main_agent_prompt_section(include_write=include_write)
+    if include_write:
+        child._system_prompt += _artifact_instruction(request.artifact_path)
     for tool in (
         ListFilesTool(scope),
         ReadFileTool(scope),
@@ -252,16 +423,37 @@ async def prepare_defined_subagent(
     if not task:
         return "错误：Subagent 的 task 不能为空。"
 
+    notes: list[str] = []
+    artifact_path: str | None = None
+    if definition.get("dynamic"):
+        definition, notes = _resolve_dynamic_definition(engine, definition, tc_input)
+        if not definition.get("tools"):
+            return (
+                "错误：动态委派未获得任何可用工具。"
+                "请从父 Agent 已注册的只读工具中选择 tools。"
+            )
+        resolved = resolve_subagent_runtime_config(engine, definition)
+
+    subagent_id = f"subagent_{uuid.uuid4().hex[:8]}"
+    if definition.get("dynamic"):
+        artifact_path, artifact_note = _resolve_artifact_path(engine, tc_input, subagent_id)
+        if artifact_note:
+            notes.append(artifact_note)
+
     request = DefinedSubagentRequest(
         definition=definition,
         task=task,
         expected_output=tc_input.get("expected_output"),
+        artifact_path=artifact_path,
+        notes=notes,
     )
-    subagent_id = f"subagent_{uuid.uuid4().hex[:8]}"
     _log.info(
-        "[Subagent] 准备完成: id=%s name=%s child_budget=%d compress=%s trim=%d "
-        "parent_used=%d/%d depth=%d task=%s",
-        subagent_id, tool_name, resolved.token_budget,
+        "[Subagent] 准备完成: id=%s name=%s dynamic=%s skills=%s tools=%s "
+        "child_budget=%d compress=%s trim=%d parent_used=%d/%d depth=%d task=%s",
+        subagent_id, tool_name, bool(definition.get("dynamic")),
+        definition.get("skills") or [],
+        definition.get("tools") or [],
+        resolved.token_budget,
         resolved.runtime_context_compression_enabled,
         resolved.context_trim_token_threshold,
         parent_used, engine.token_budget,
@@ -285,10 +477,31 @@ async def run_defined_subagent(
     }]
     depth = parent.subagent_depth + 1
     label = (request.definition.get("name") or subagent_id or "").strip() or "子Agent"
+    skill_labels = [
+        str(n) for n in (request.definition.get("skills") or []) if str(n).strip()
+    ]
+    if skill_labels:
+        label = f"{label}({'、'.join(skill_labels[:2])})"
     if len(label) > 80:
         label = label[:79] + "…"
     prefix = "sub_" * depth
     result_text = ""
+    started_at = time.monotonic()
+    status = "ok"
+    error_message = ""
+
+    def _end_event() -> dict:
+        return {
+            "type": f"{prefix}agent_end",
+            "delegate_id": subagent_id,
+            "depth": depth,
+            "agent_type": _SUBAGENT_TYPE,
+            "label": label,
+            "status": status,
+            "duration_ms": int((time.monotonic() - started_at) * 1000),
+            "error": error_message,
+            "result_preview": result_text.strip()[:200],
+        }
 
     yield {
         "type": f"{prefix}agent_start",
@@ -305,21 +518,32 @@ async def run_defined_subagent(
             if forwarded == EventType.DONE:
                 break
             if forwarded == EventType.ERROR:
+                status = "error"
+                error_message = str(event.get("message", ""))
                 _sync_tokens_from(parent, child)
-                yield {"type": EventType._DELEGATE_ERROR, "message": event.get("message", "")}
+                yield _end_event()
+                yield {"type": EventType._DELEGATE_ERROR, "message": error_message}
                 return
             if forwarded is not None:
                 if forwarded["type"].endswith("text_delta"):
                     result_text += event.get("content", "")
                 yield forwarded
     except Exception as e:
+        status = "error"
+        error_message = str(e)
         _sync_tokens_from(parent, child)
         _log.error("[Subagent:%s] 异常终止: %s", subagent_id, e, exc_info=True)
-        yield {"type": EventType._DELEGATE_ERROR, "message": str(e)}
+        yield _end_event()
+        yield {"type": EventType._DELEGATE_ERROR, "message": error_message}
         return
 
     _sync_tokens_from(parent, child)
+    result = result_text.strip() or "(子Agent完成，无文本输出)"
+    artifact_rel = _published_artifact(request)
+    if artifact_rel and "artifact:" not in result:
+        result = f"{result}\n\nartifact: {artifact_rel}"
+    yield _end_event()
     yield {
         "type": EventType._DELEGATE_DONE,
-        "result": result_text.strip() or "(子Agent完成，无文本输出)",
+        "result": result,
     }

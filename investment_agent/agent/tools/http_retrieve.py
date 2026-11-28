@@ -25,11 +25,12 @@ TEMPLATE_DESCRIPTION = "调用外部检索服务，只返回命中的原文片�
 _RETRIEVE_INTRO = """
 
 ## 检索工具
-查年报原文、互动问答、调研、研报、新闻或投资通识时，调用下列检索工具。
+需要查证材料时，调用下列检索工具。
+返回的每条命中是该服务返回的原始记录（JSON 字段），字段含义见各工具说明。
 回答必须依据返回片段。材料不够就说明缺什么，并用片段中的来源标注依据。"""
 
 _RETRIEVE_TOOL_LINE = "- {tool_name}（{display_name}）："
-_RETRIEVE_COMPANY_HINT = "  用户点名公司时，必须传入 {joined}。"
+_RETRIEVE_REQUIRED_HINT = "  必填参数：{joined}，调用时必须传值。"
 
 DEFAULT_PATH = "/retrieve"
 DEFAULT_TIMEOUT = 90
@@ -137,10 +138,12 @@ def prompt_section(instances: list[dict]) -> str:
             )
             + describe_instance(inst)
         )
-        llm_keys = [p.get("key") for p in inst.get("params") or [] if p.get("source") == "llm"]
-        hinted = [key for key in ("stock_code", "company") if key in llm_keys]
-        if hinted:
-            lines.append(_RETRIEVE_COMPANY_HINT.format(joined=" 或 ".join(hinted)))
+        required = [
+            p.get("key") for p in inst.get("params") or []
+            if p.get("source") == "llm" and p.get("required") and p.get("key")
+        ]
+        if required:
+            lines.append(_RETRIEVE_REQUIRED_HINT.format(joined="、".join(required)))
     return "\n".join(lines)
 
 
@@ -229,6 +232,7 @@ def request_url(instance: dict) -> str:
 
 
 def format_hits(tool_name: str, payload: dict) -> str:
+    """命中记录原样交给模型，字段含义由实例的描述说明。"""
     hits = payload.get("hits")
     if not isinstance(hits, list):
         return format_tool_result(tool_name, "检索服务没有返回 hits。", mode=payload.get("mode"))
@@ -237,20 +241,8 @@ def format_hits(tool_name: str, payload: dict) -> str:
         if not isinstance(hit, dict):
             continue
         rank = hit.get("rank") or index
-        year = hit.get("year")
-        year_text = "-" if year in (None, "") else str(year)
-        chunk_idx = hit.get("chunk_idx")
-        chunk_text = "-" if chunk_idx is None else str(chunk_idx)
-        meta = " ".join([
-            f"类型={hit.get('doc_type') or '-'}",
-            f"公司={hit.get('company') or '-'}",
-            f"代码={hit.get('stock_code') or '-'}",
-            f"年份={year_text}",
-            f"报告期={hit.get('period') or '-'}",
-            f"来源={hit.get('source_name') or hit.get('title') or '-'}",
-            f"chunk={chunk_text}",
-        ])
-        blocks.append(f"[{rank}] {meta}\n{hit.get('chunk_text') or ''}")
+        body = json.dumps(hit, ensure_ascii=False)
+        blocks.append(f"[{rank}] {body}")
     body = "\n\n".join(blocks) if blocks else "没有命中。"
     return format_tool_result(tool_name, body, mode=payload.get("mode"), hits=len(blocks))
 

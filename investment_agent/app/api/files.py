@@ -163,11 +163,89 @@ def _list_dir(directory: Path, include: list[str], exclude: list[str]) -> list[d
     return entries
 
 
+def _parse_stock_codes(raw: str) -> list[str]:
+    """解析逗号分隔的 6 位股票代码，去重且保持传入顺序。"""
+    seen: set[str] = set()
+    codes: list[str] = []
+    for part in str(raw or "").split(","):
+        code = part.strip()
+        if not code or not code.isdigit() or len(code) != 6:
+            continue
+        if code in seen:
+            continue
+        seen.add(code)
+        codes.append(code)
+    return codes
+
+
+def _find_code_dirs(
+    codes: list[str],
+    include: list[str],
+    exclude: list[str],
+    max_depth: int = 6,
+) -> dict[str, list[dict]]:
+    """在 data/ 下查找目录名恰好等于 code 的文件夹，返回按 code 分组的结果（含一层 children）。"""
+    code_set = set(codes)
+    grouped: dict[str, list[dict]] = {c: [] for c in codes}
+    if not code_set or not DATA_DIR.exists():
+        return grouped
+
+    root = DATA_DIR.resolve()
+
+    def walk(directory: Path, depth: int) -> None:
+        if depth > max_depth:
+            return
+        try:
+            children = sorted(directory.iterdir(), key=lambda p: (p.is_file(), p.name.lower()))
+        except OSError:
+            return
+        for p in children:
+            if not p.is_dir():
+                continue
+            try:
+                rel = p.resolve().relative_to(root).as_posix()
+            except ValueError:
+                continue
+            if not _is_visible(rel, include, exclude):
+                continue
+            if p.name in code_set:
+                parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
+                grouped[p.name].append({
+                    "name": p.name,
+                    "path": rel,
+                    "parent": parent,
+                    "type": "dir",
+                    "hasChildren": _has_visible_children(p, include, exclude),
+                    "children": _list_dir(p, include, exclude),
+                })
+            if depth < max_depth:
+                walk(p, depth + 1)
+
+    walk(DATA_DIR, 0)
+    return grouped
+
+
 @router.get("/tree")
 async def file_tree():
     """递归返回整棵目录树（保留兼容，新前端建议用 /children）"""
     include, exclude = _file_browser_rules()
     return _scan_dir(DATA_DIR, include, exclude)
+
+
+@router.get("/by-codes")
+async def files_by_codes(
+    codes: str = Query(..., description="Comma-separated 6-digit stock codes, e.g. 600519,600377"),
+):
+    """按股票代码查找同名资料文件夹，每个文件夹附带一层 children。"""
+    parsed = _parse_stock_codes(codes)
+    if not parsed:
+        return []
+    include, exclude = _file_browser_rules()
+    grouped = _find_code_dirs(parsed, include, exclude)
+    return [
+        {"code": code, "folders": grouped.get(code, [])}
+        for code in parsed
+    ]
 
 
 @router.get("/children")

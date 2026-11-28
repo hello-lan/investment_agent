@@ -157,6 +157,27 @@ async def init_db() -> None:
                 updated_at    TEXT
             );
 
+            -- 群聊（多 Agent）定义：主持人内嵌配置 + 成员引用已有 Agent
+            CREATE TABLE IF NOT EXISTS groups (
+                id               TEXT PRIMARY KEY,
+                name             TEXT NOT NULL,          -- 群聊名称
+                description      TEXT,                   -- 描述
+                host_name        TEXT DEFAULT '主持人',  -- 主持人展示名
+                host_model_id    TEXT,                   -- 主持人模型（models 表 id，可空=默认模型）
+                host_prompt      TEXT,                   -- 主持人系统提示词（含路由规则；空=用默认）
+                avatar           TEXT,                   -- 头像相对 data/ 的路径，空=默认群聊头像
+                member_agent_ids TEXT DEFAULT '[]',      -- 成员引用（agents.id JSON 数组，保序）
+                summarize        INTEGER DEFAULT 0,      -- 0=只转发 1=结束前由主持人追加最终答复
+                max_turns        INTEGER DEFAULT 5,      -- 历史列（已废弃，保留兼容）
+                max_rounds       INTEGER DEFAULT 3,      -- 单次用户输入内最多派发轮数
+                max_members_per_round INTEGER DEFAULT 3, -- 每轮最多指派的成员数
+                route_score_threshold REAL DEFAULT 0.6,  -- 成员匹配打分阈值（0~1），仅高于此值才派发
+                show_in_composer INTEGER DEFAULT 0,      -- 是否显示在聊天输入框上方快捷栏
+                composer_sort    INTEGER DEFAULT 0,      -- 快捷栏排序，数字小的在前
+                created_at       TEXT,
+                updated_at       TEXT
+            );
+
             -- 对话会话
             CREATE TABLE IF NOT EXISTS sessions (
                 id         TEXT PRIMARY KEY,          -- 会话 ID
@@ -693,6 +714,12 @@ async def init_db() -> None:
             ("agents", "avatar", "TEXT"),
             ("agents", "show_in_composer", "INTEGER DEFAULT 0"),
             ("agents", "composer_sort", "INTEGER DEFAULT 0"),
+            ("groups", "show_in_composer", "INTEGER DEFAULT 0"),
+            ("groups", "composer_sort", "INTEGER DEFAULT 0"),
+            ("groups", "avatar", "TEXT"),
+            ("groups", "max_rounds", "INTEGER DEFAULT 3"),
+            ("groups", "max_members_per_round", "INTEGER DEFAULT 3"),
+            ("groups", "route_score_threshold", "REAL DEFAULT 0.6"),
             ("sessions", "current_task_id", "TEXT"),
             ("sessions", "input_tokens", "INTEGER DEFAULT 0"),
             ("sessions", "output_tokens", "INTEGER DEFAULT 0"),
@@ -702,6 +729,10 @@ async def init_db() -> None:
             ("sessions", "currency", "TEXT"),
             ("sessions", "context_mode", "TEXT DEFAULT 'chat'"),
             ("sessions", "collaboration_mode", "TEXT DEFAULT 'agent'"),
+            ("sessions", "conversation_type", "TEXT DEFAULT 'single'"),
+            ("sessions", "group_id", "TEXT"),
+            ("messages", "speaker", "TEXT"),
+            ("messages", "speaker_name", "TEXT"),
             ("trace_log", "agent_name", "TEXT"),
             ("trace_log", "detail_size", "INTEGER DEFAULT 0"),
             ("cost_log", "agent_name", "TEXT"),
@@ -721,6 +752,20 @@ async def init_db() -> None:
         ]
         await _ensure_columns(db, column_migrations)
         await _backfill_implicit_agent_tools(db)
+
+        # ── groups.route_prompt 已废弃：历史配置并入 host_prompt 后清空 ──
+        cursor = await db.execute("PRAGMA table_info(groups)")
+        group_cols = {row[1] for row in await cursor.fetchall()}
+        if "route_prompt" in group_cols:
+            await db.execute(
+                "UPDATE groups SET "
+                "host_prompt = CASE "
+                "WHEN COALESCE(TRIM(host_prompt), '') = '' THEN TRIM(route_prompt) "
+                "ELSE TRIM(host_prompt) || char(10) || char(10) || TRIM(route_prompt) END, "
+                "route_prompt = '' "
+                "WHERE route_prompt IS NOT NULL AND TRIM(route_prompt) <> ''"
+            )
+            await db.commit()
 
         # ── 移除 Workflow：删表，并把仍标记为 workflow 的 Agent 改回可用循环 ──
         await db.execute("DROP TABLE IF EXISTS workflows")

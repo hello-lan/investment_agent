@@ -323,17 +323,16 @@ def build_child_runtime_compressor(
     child_session_id: str,
 ):
     """按解析结果构造子引擎 RuntimeCompressor。"""
-    import os
-
     from ...config import ROOT_DIR
     from ..context.context_offloader import ContextOffloader
     from ..context.runtime_compressor import CompressRuntimeCompressor, NoOpRuntimeCompressor
+    from ..paths import session_offload_dir
 
     if not resolved.compression_active:
         return NoOpRuntimeCompressor()
 
-    offload_dir = os.path.join(
-        ROOT_DIR, "data", ".offload", parent_session_id, child_session_id,
+    offload_dir = session_offload_dir(
+        ROOT_DIR, parent_session_id, child_session_id,
     )
     offloader = ContextOffloader(
         offload_dir,

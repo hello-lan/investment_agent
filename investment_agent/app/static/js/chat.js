@@ -1,4 +1,6 @@
 let currentSessionId=null,currentTaskId=null,currentEventSource=null,totalInputTokens=0,totalOutputTokens=0,currentAgentId=null,currentModelId=null,currentContextMode='chat',currentCollaborationMode='agent',currentFile=null,currentStreamState=null;
+let currentGroupId=null,currentGroup=null;
+let groupMap={};
 let _shareMode=false,_shareExporting=false;
 let allSessions=[],agentMap={},modelMap={},modelList=[];
 let userScrolledUp=false, hasNewContentSinceScroll=false;
@@ -34,21 +36,36 @@ let _chatFileLoadedPaths = Object.create(null);
 let _chatFileActiveRow = null;
 let _chatFileCount = 0;
 const FILE_VIEW_KEY = 'chatFileViewMode';
+const FILE_FOCUS_KEY = 'chatFileFocusMode';
+const STOCK_CODE_SEG_RE = /^\d{6}$/;
 let _chatFileViewMode = 'list'; // list | icons
 let _chatFileRootNodes = [];
 let _chatFileIconPath = '';
 let _chatFileIconNodes = [];
 let _chatFileActivePath = '';
+let _chatFileFocusMode = false;
+let _chatFileFocusCodes = [];
+let _chatFileFocusGroups = [];
+let _chatFileFocusTimer = null;
+let _chatFileFocusSeq = 0;
 
 function escapeHtml(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 
 const DEFAULT_AGENT_AVATAR = '/static/img/avatar-agent.svg';
+const DEFAULT_GROUP_AVATAR = '/static/img/avatar-group.svg';
 const DEFAULT_USER_AVATAR = '/static/img/avatar-user.svg';
 
 function _agentAvatarSrc(agent){
   const path = agent && agent.avatar ? String(agent.avatar).replace(/^\/+/, '') : '';
   if (!path) return DEFAULT_AGENT_AVATAR;
   const version = agent.updated_at ? ('?v=' + encodeURIComponent(agent.updated_at)) : '';
+  return '/data-files/' + path + version;
+}
+
+function _groupAvatarSrc(group){
+  const path = group && group.avatar ? String(group.avatar).replace(/^\/+/, '') : '';
+  if (!path) return DEFAULT_GROUP_AVATAR;
+  const version = group.updated_at ? ('?v=' + encodeURIComponent(group.updated_at)) : '';
   return '/data-files/' + path + version;
 }
 
@@ -62,6 +79,96 @@ function _msgIdentityHtml(role){
     '<img class="msg-avatar" alt="" src="' + escapeHtml(src) + '" onerror="this.onerror=null;this.src=\'' + fallback + '\'">' +
     '<span class="msg-name">' + escapeHtml(name) + '</span>' +
   '</div>';
+}
+
+/* ---- 群聊（多 Agent）身份与气泡 ---- */
+
+const _MEMBER_COLORS = ['#1a73e8', '#188038', '#d93025', '#9334e6', '#e37400', '#0b8043', '#c5221f', '#1967d2'];
+
+function _memberColor(key){
+  const s = String(key || '');
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return _MEMBER_COLORS[h % _MEMBER_COLORS.length];
+}
+
+function _identityFor(ev){
+  const speaker = ev && ev.speaker ? String(ev.speaker) : '';
+  const agent = speaker ? agentMap[speaker] : null;
+  const avatar = (ev && ev.avatar) || (agent && agent.avatar) || (speaker === 'host' && currentGroup && currentGroup.avatar) || '';
+  return {
+    speaker,
+    name: (ev && ev.speaker_name) || (agent && agent.name) || speaker || '成员',
+    avatar,
+    color: _memberColor(speaker || (ev && ev.speaker_name) || ''),
+    isHost: speaker === 'host',
+  };
+}
+
+function _msgIdentityHtmlFor(identity){
+  const fallback = DEFAULT_AGENT_AVATAR;
+  const src = identity.avatar ? _agentAvatarSrc({avatar: identity.avatar}) : fallback;
+  const colorStyle = identity.color ? ' style="color:' + identity.color + '"' : '';
+  return '<div class="msg-meta">' +
+    '<img class="msg-avatar" alt="" src="' + escapeHtml(src) + '" onerror="this.onerror=null;this.src=\'' + fallback + '\'">' +
+    '<span class="msg-name"' + colorStyle + '>' + escapeHtml(identity.name) + '</span>' +
+  '</div>';
+}
+
+function _appendSpeakerBubble(identity, md, messageId){
+  const colorStyle = identity.color ? ' style="--member-color:' + identity.color + '"' : '';
+  const idAttr = messageId ? ' data-message-id="' + escapeHtml(String(messageId)) + '"' : '';
+  const node = _appendShareRow(
+    '<div class="msg assistant member"' + colorStyle + idAttr + '>' +
+      _msgIdentityHtmlFor(identity) +
+      '<div class="msg-bubble">' + renderMarkdown(md) + '</div>' +
+      _msgCopyBtnHtml(true) +
+    '</div>'
+  );
+  _setMsgCopyText(node, md);
+  if (messageId) node.dataset.messageId = String(messageId);
+  return node;
+}
+
+function _appendRouteHint(ev){
+  const direct = !!ev.direct;
+  const names = (ev.members || []).map(m => {
+    if (!m || !m.name) return '';
+    const score = direct || m.score === null || m.score === undefined
+      ? ''
+      : '(' + Number(m.score).toFixed(2) + ')';
+    return m.name + score;
+  }).filter(Boolean);
+  if (!names.length) return;
+  const roundTag = ev.round ? '<span class="route-round">第 ' + escapeHtml(String(ev.round)) + ' 轮</span>' : '';
+  const directTag = direct
+    ? '<span class="route-round route-direct" title="用户在输入框中直接指定，跳过主持人路由">直接指派</span>'
+    : '';
+  const skipped = (ev.skipped || [])
+    .filter(s => s && s.name)
+    .map(s => s.name + '(' + Number(s.score || 0).toFixed(2) + ')');
+  const skipTag = skipped.length
+    ? '<span class="route-round" title="低于匹配阈值，未派发">跳过 ' + escapeHtml(skipped.join('、')) + '</span>'
+    : '';
+  _append(
+    '<div class="route-hint">' +
+      '<span class="route-host">' + escapeHtml(ev.speaker_name || '主持人') + '</span>' +
+      '<span class="route-arrow">→</span>' +
+      '<span class="route-targets">@' + escapeHtml(names.join('、')) + '</span>' +
+      directTag +
+      roundTag +
+      skipTag +
+    '</div>'
+  );
+}
+
+function _appendRoundDivider(ev){
+  const round = ev.round ? String(ev.round) : '';
+  const maxRounds = ev.max_rounds ? String(ev.max_rounds) : '';
+  const label = round
+    ? '第 ' + round + ' 轮讨论' + (maxRounds ? ' / 最多 ' + maxRounds + ' 轮' : '')
+    : '新一轮讨论';
+  _append('<div class="round-divider"><span class="round-label">' + escapeHtml(label) + '</span></div>');
 }
 
 function _msgCopyBtnHtml(withShare, withUserExtras){
@@ -595,6 +702,7 @@ function _createStreamState(replyBlock){
     thinkStepSeq: 0,
     thinkLive: true,
     renderTimer: null,
+    memberStates: Object.create(null),
   };
 }
 
@@ -652,12 +760,6 @@ async function loadAgents(){
     Object.keys(agentMap).forEach(k => { delete agentMap[k]; });
     agents.forEach((a) => { agentMap[a.id] = a; });
     renderComposerAgents();
-    if (!agents.length) return agents;
-    if (!currentAgentId && agents[0]) {
-      selectAgent(agents[0].id, true);
-    } else if (currentAgentId && agentMap[currentAgentId]) {
-      selectAgent(currentAgentId, true);
-    }
     return agents;
   } catch(e) {
     console.error('loadAgents', e);
@@ -704,6 +806,52 @@ function _refreshAgentModelUI(){
   if (modelEl) modelEl.textContent = _effectiveModelLabel();
 }
 
+async function _initGroupMode(groupId){
+  try {
+    const g = await fetch('/api/groups/' + encodeURIComponent(groupId)).then(r => r.json());
+    if (!g || !g.id) return false;
+    groupMap[g.id] = g;
+    currentGroup = g;
+    currentGroupId = g.id;
+    currentAgentId = null;
+    const header = document.getElementById('centerHeader');
+    const nameEl = document.getElementById('centerAgentName');
+    const modelEl = document.getElementById('centerModelName');
+    if (header) header.style.display = '';
+    if (nameEl) nameEl.textContent = '群聊 · ' + (g.name || '');
+    if (modelEl) modelEl.textContent = '主持人 ' + (g.host_name || '主持人');
+    renderComposerAgents();
+    return true;
+  } catch (e) {
+    console.error('initGroupMode', e);
+    return false;
+  }
+}
+
+async function selectGroup(id){
+  const group = groupMap[id];
+  if (!group) return;
+  exitShareMode();
+  currentAgentId = null;
+  currentModelId = null;
+  const ok = await _initGroupMode(id);
+  if (!ok) return;
+  currentSessionId = null;
+  document.getElementById('messages').innerHTML = _welcomeHtml();
+  resetUsageStats();
+  setUserMsgCount(0);
+  renderComposerAgents();
+  loadSessions();
+}
+
+function _exitGroupMode(){
+  currentGroupId = null;
+  currentGroup = null;
+  renderComposerAgents();
+  _refreshAgentModelUI();
+  loadSessions();
+}
+
 function selectAgent(id, silent){
   currentAgentId = id;
   const agent = agentMap[id];
@@ -724,29 +872,64 @@ function selectAgent(id, silent){
   loadSessions();
 }
 
+function _composerEntries(){
+  const entries = [];
+  Object.values(agentMap).forEach(a => {
+    if (a && a.show_in_composer) {
+      entries.push({
+        kind: 'agent',
+        id: a.id,
+        name: a.name,
+        sort: Number(a.composer_sort) || 0,
+        created_at: a.created_at,
+        data: a,
+      });
+    }
+  });
+  Object.values(groupMap).forEach(g => {
+    if (g && g.show_in_composer) {
+      entries.push({
+        kind: 'group',
+        id: g.id,
+        name: g.name,
+        sort: Number(g.composer_sort) || 0,
+        created_at: g.created_at,
+        data: g,
+      });
+    }
+  });
+  entries.sort((a, b) => {
+    if (a.sort !== b.sort) return a.sort - b.sort;
+    return String(a.created_at || '').localeCompare(String(b.created_at || ''));
+  });
+  return entries;
+}
+
 function renderComposerAgents(){
   const el = document.getElementById('composerAgents');
   if (!el) return;
-  const list = Object.values(agentMap)
-    .filter(a => a && a.show_in_composer)
-    .sort((a, b) => {
-      const sa = Number(a.composer_sort) || 0;
-      const sb = Number(b.composer_sort) || 0;
-      if (sa !== sb) return sa - sb;
-      return String(a.created_at || '').localeCompare(String(b.created_at || ''));
-    });
-  if (!list.length) {
+  const entries = _composerEntries();
+  if (!entries.length) {
     el.hidden = true;
     el.innerHTML = '';
     return;
   }
   el.hidden = false;
-  el.innerHTML = list.map(a => {
-    const active = a.id === currentAgentId;
+  el.innerHTML = entries.map(entry => {
+    const isGroup = entry.kind === 'group';
+    const active = isGroup
+      ? entry.id === currentGroupId
+      : (!currentGroupId && entry.id === currentAgentId);
+    const avatar = isGroup ? _groupAvatarSrc(entry.data) : _agentAvatarSrc(entry.data);
+    const fallback = isGroup ? DEFAULT_GROUP_AVATAR : DEFAULT_AGENT_AVATAR;
+    const label = entry.name || (isGroup ? '群聊' : 'Agent');
+    const title = isGroup ? label + ' · 群聊' : label;
     return '<button type="button" class="composer-agent-chip' + (active ? ' active' : '') +
-      '" data-agent-id="' + escapeHtml(a.id) + '" aria-pressed="' + (active ? 'true' : 'false') + '">' +
-      '<img alt="" src="' + escapeHtml(_agentAvatarSrc(a)) + '" onerror="this.onerror=null;this.src=\'' + DEFAULT_AGENT_AVATAR + '\'">' +
-      '<span>' + escapeHtml(a.name || 'Agent') + '</span>' +
+      (isGroup ? ' is-group' : '') + '" data-kind="' + entry.kind +
+      '" data-id="' + escapeHtml(entry.id) + '" aria-pressed="' + (active ? 'true' : 'false') +
+      '" title="' + escapeHtml(title) + '">' +
+      '<img alt="" src="' + escapeHtml(avatar) + '" onerror="this.onerror=null;this.src=\'' + fallback + '\'">' +
+      '<span>' + escapeHtml(label) + '</span>' +
     '</button>';
   }).join('');
 }
@@ -757,10 +940,59 @@ function _initComposerAgents(){
   el.addEventListener('click', (e) => {
     const btn = e.target.closest('.composer-agent-chip');
     if (!btn) return;
-    const id = btn.getAttribute('data-agent-id');
-    if (!id || id === currentAgentId) return;
+    const kind = btn.getAttribute('data-kind') || 'agent';
+    const id = btn.getAttribute('data-id');
+    if (!id) return;
+    if (kind === 'group') {
+      if (id === currentGroupId) return;
+      selectGroup(id);
+      return;
+    }
+    if (id === currentAgentId && !currentGroupId) return;
+    if (currentGroupId) {
+      currentGroup = null;
+      currentGroupId = null;
+    }
     selectAgent(id);
   });
+}
+
+// 默认选中输入框上方胶囊中的第一个成员（Agent 或群聊）
+async function _selectFirstComposerEntry(){
+  const entries = _composerEntries();
+  for (const entry of entries) {
+    if (entry.kind === 'group') {
+      exitShareMode();
+      currentAgentId = null;
+      currentModelId = null;
+      const ok = await _initGroupMode(entry.id);
+      if (ok) return true;
+      currentGroupId = null;
+      currentGroup = null;
+      continue;
+    }
+    currentGroupId = null;
+    currentGroup = null;
+    currentAgentId = entry.id;
+    currentModelId = null;
+    renderComposerAgents();
+    _refreshAgentModelUI();
+    return true;
+  }
+  return false;
+}
+
+async function loadGroups(){
+  try {
+    const groups = await fetch('/api/groups').then(r => r.json());
+    Object.keys(groupMap).forEach(k => { delete groupMap[k]; });
+    (Array.isArray(groups) ? groups : []).forEach(g => { if (g && g.id) groupMap[g.id] = g; });
+    renderComposerAgents();
+    return groups;
+  } catch(e) {
+    console.error('loadGroups', e);
+    return [];
+  }
 }
 
 async function loadModels(){
@@ -878,9 +1110,9 @@ async function loadSessions(){
     allSessions = [];
   }
 
-  const filtered = currentAgentId
-    ? allSessions.filter(s => s.agent_id === currentAgentId)
-    : [];
+  const filtered = currentGroupId
+    ? allSessions.filter(s => s.group_id === currentGroupId)
+    : (currentAgentId ? allSessions.filter(s => s.agent_id === currentAgentId) : []);
 
   countEl.textContent = filtered.length ? String(filtered.length) : '';
 
@@ -1033,6 +1265,8 @@ function _activateSentSession(sessionId, previewText){
   _ensureSessionRow({
     id: sessionId,
     agent_id: currentAgentId,
+    group_id: currentGroupId,
+    conversation_type: currentGroupId ? 'group' : 'single',
     title: title,
     status: 'running',
     current_task_id: currentTaskId,
@@ -1137,10 +1371,31 @@ async function loadSession(sid){
     const c = document.getElementById('messages');
     c.innerHTML = '';
     (data.messages || []).forEach(m => {
-      if (m.role === 'user') appendUserMsg(m.content, m.id);
-      else if (m.role === 'assistant') appendAssistantMsg(m.content, m.id);
+      if (m.role === 'user') {
+        appendUserMsg(m.content, m.id);
+      } else if (m.role === 'assistant') {
+        if (m.speaker && m.speaker !== 'host') {
+          _appendSpeakerBubble(_identityFor({
+            speaker: m.speaker,
+            speaker_name: m.speaker_name,
+          }), m.content, m.id);
+        } else if (m.speaker === 'host') {
+          const identity = _identityFor({speaker: 'host', speaker_name: m.speaker_name || '主持人'});
+          identity.color = '#1a73e8';
+          _appendSpeakerBubble(identity, m.content, m.id);
+        } else {
+          appendAssistantMsg(m.content, m.id);
+        }
+      }
     });
     const sess = data.session || {};
+    if (sess.conversation_type === 'group' && sess.group_id) {
+      currentGroupId = sess.group_id;
+      await _initGroupMode(sess.group_id);
+      loadSessions();
+    } else if (currentGroupId) {
+      _exitGroupMode();
+    }
     currentContextMode = sess.context_mode === 'full' ? 'full' : 'chat';
     updateContextModeChip();
     _syncCollaborationMode(sess.collaboration_mode);
@@ -1149,6 +1404,7 @@ async function loadSession(sid){
     updateStats();
     setRunning(false);
     setUserMsgCount(_countUserMessages(data.messages));
+    _scheduleChatFileFocusRefresh();
   } catch(e) {
     console.error('loadSession', e);
     setUserMsgCount(0);
@@ -1181,6 +1437,7 @@ function newSession(){
   setUserMsgCount(0);
   setRunning(false);
   _setActiveSession(null);
+  _scheduleChatFileFocusRefresh();
 }
 
 /* ====== Chat ====== */
@@ -1282,13 +1539,18 @@ function appendAssistantMsg(md, messageId){
   return node;
 }
 
-function _createReplyBlock(){
+function _createReplyBlock(identity){
+  const isMember = !!identity;
+  const meta = isMember ? _msgIdentityHtmlFor(identity) : _msgIdentityHtml('assistant');
+  const colorStyle = isMember && identity.color
+    ? ' style="--member-color:' + identity.color + '"'
+    : '';
   const row = document.createElement('div');
   row.className = 'msg-row';
   row.innerHTML =
     _shareCheckHtml() +
-    '<div class="msg assistant">' +
-    _msgIdentityHtml('assistant') +
+    '<div class="msg assistant' + (isMember ? ' member' : '') + '"' + colorStyle + '>' +
+    meta +
     '<div class="msg-bubble">' +
       '<div class="bubble-content">' +
         '<div class="thinking-inline"><span></span><span></span><span></span></div>' +
@@ -1863,6 +2125,67 @@ function _handleStreamEvent(ev, state){
   const { getState, setState } = state;
   const s = getState();
 
+  // ── 群聊（多 Agent）事件 ─────────────────────────────────
+  const _etype = String(ev.type || '');
+  if (_etype === 'round_start'){
+    removeThinking();
+    _appendRoundDivider(ev);
+    return;
+  }
+  if (_etype === 'group_notice'){
+    removeThinking();
+    _append('<div class="msg-info">' + escapeHtml(ev.message || '') + '</div>');
+    return;
+  }
+  if (_etype === 'route'){
+    removeThinking();
+    _appendRouteHint(ev);
+    return;
+  }
+  if (_etype === 'member_turn_start'){
+    removeThinking();
+    _startMemberBubble(s, ev);
+    return;
+  }
+  if (_etype === 'member_turn_end'){
+    _endMemberBubble(s, ev);
+    return;
+  }
+  if (_etype === 'host_message'){
+    removeThinking();
+    const identity = _identityFor({speaker: 'host', speaker_name: ev.speaker_name || '主持人'});
+    identity.color = '#1a73e8';
+    _appendSpeakerBubble(identity, ev.content || '');
+    return;
+  }
+  // 成员事件：只在该 delegate_id 已有成员气泡时接管，避免影响单 Agent 的子 Agent 渲染
+  const _ms = s.memberStates[ev.delegate_id];
+  if (_ms){
+    if (_etype.endsWith('sub_text_delta')){
+      _handleMemberText(s, ev);
+      return;
+    }
+    if (_etype.endsWith('sub_tool_call')){
+      _handleMemberToolCall(s, ev);
+      return;
+    }
+    if (_etype.endsWith('sub_tool_result')){
+      _handleMemberToolResult(s, ev);
+      return;
+    }
+    if (_etype.endsWith('sub_slow_think') || _etype.endsWith('slow_think')){
+      _handleMemberSlowThink(s, ev);
+      return;
+    }
+    if (_etype === 'sub_error' || _etype.endsWith('sub_error')){
+      _append('<div class="msg-error">' + escapeHtml(ev.message || '成员执行出错') + '</div>');
+      return;
+    }
+    if (_etype === 'sub_interrupted' || _etype.endsWith('sub_interrupted')){
+      return;
+    }
+  }
+
   if (ev.type === 'text_delta'){
     const b = _ensureBlock(s, setState);
     const spin = b.bodyEl.querySelector('.thinking-inline');
@@ -1907,6 +2230,7 @@ function _handleStreamEvent(ev, state){
       delegateId: ev.delegate_id || null,
     });
     s.pendingTool = null;
+    _scheduleChatFileFocusRefresh();
   } else if (ev.type === 'slow_think'){
     const b = _ensureBlock(s, setState);
     const spin = b.bodyEl.querySelector('.thinking-inline');
@@ -1944,6 +2268,7 @@ function _handleStreamEvent(ev, state){
       error: isError,
       delegateId: ev.delegate_id || null,
     });
+    _scheduleChatFileFocusRefresh();
   } else if (ev.type === 'plan_ready'){
     _renderPlanCard(_ensureBlock(s, setState), ev);
   } else if (ev.type === 'done'){
@@ -1960,6 +2285,7 @@ function _handleStreamEvent(ev, state){
     totalOutputTokens += (ev.usage?.output_tokens || 0);
     updateStats(); finishStream();
     maybeGenerateSessionTitle(currentSessionId);
+    _scheduleChatFileFocusRefresh();
   } else if (ev.type === 'interrupted'){
     _finalizeAssistantRender(s);
     removeThinking();
@@ -1976,9 +2302,103 @@ function _handleStreamEvent(ev, state){
     if (b) _collapseThink(b, s.thinkSteps);
     // 显示错误信息
     const errorEl = _append('<div class="stream-error msg-error">' + escapeHtml(ev.message || '执行出错') + '</div>');
-    // 显示重试按钮
-    _showRetryButton(b, errorEl);
+    // 显示重试按钮（群聊会话不支持重试）
+    if (!currentGroupId) _showRetryButton(b, errorEl);
     finishStream();
+  }
+}
+
+/* ---- 群聊成员气泡 ---- */
+
+function _startMemberBubble(s, ev){
+  const identity = _identityFor(ev);
+  const block = _createReplyBlock(identity);
+  const ms = _createStreamState(block);
+  ms.identity = identity;
+  ms.delegateId = ev.delegate_id;
+  s.memberStates[ev.delegate_id] = ms;
+  scrollToBottom();
+}
+
+function _handleMemberText(s, ev){
+  const ms = s.memberStates[ev.delegate_id];
+  if (!ms || !ms.replyBlock) return;
+  const b = ms.replyBlock;
+  const spin = b.bodyEl.querySelector('.thinking-inline');
+  if (spin) spin.remove();
+  ms.aText += (ev.content || '');
+  _setMsgCopyText(b.container, ms.aText);
+  _scheduleAssistantRender(ms, b.bodyEl);
+  if (userScrolledUp) {
+    hasNewContentSinceScroll = true;
+    _updateScrollButton();
+  } else {
+    scrollToBottom();
+  }
+}
+
+function _handleMemberToolCall(s, ev){
+  const ms = s.memberStates[ev.delegate_id];
+  if (!ms || !ms.replyBlock) return;
+  const b = ms.replyBlock;
+  const spin = b.bodyEl.querySelector('.thinking-inline');
+  if (spin) spin.remove();
+  ms.pendingTool = ev;
+  const toolName = ev.tool || '';
+  const inputSummary = _summarizeToolInput(toolName, ev.input);
+  let label = _toolLabel(toolName);
+  if (toolName === 'Skill' && inputSummary) label = '运行技能: ' + inputSummary;
+  _startThinkStep(b, ms, {
+    kind: 'tool',
+    tool: toolName,
+    label: label,
+    inputSummary: toolName === 'Skill' ? '' : inputSummary,
+  });
+}
+
+function _handleMemberToolResult(s, ev){
+  const ms = s.memberStates[ev.delegate_id];
+  if (!ms || !ms.replyBlock) return;
+  const toolName = (ms.pendingTool && ms.pendingTool.tool) || ev.tool || '';
+  const output = ev.output != null ? String(ev.output) : '';
+  const isError = /^(Tool error:|错误：|子任务执行错误:)/.test(output) ||
+    output.indexOf("Tool '") === 0;
+  _finishThinkStep(ms.replyBlock, ms, {
+    tool: toolName,
+    detail: output,
+    durationMs: ev.duration_ms,
+    error: isError,
+  });
+  ms.pendingTool = null;
+  _scheduleChatFileFocusRefresh();
+}
+
+function _handleMemberSlowThink(s, ev){
+  const ms = s.memberStates[ev.delegate_id];
+  if (!ms || !ms.replyBlock) return;
+  const b = ms.replyBlock;
+  _startThinkStep(b, ms, {
+    kind: 'slow_think',
+    tool: 'slow_think',
+    label: '策略复盘',
+    detail: '',
+  });
+  _finishThinkStep(b, ms, {
+    tool: 'slow_think',
+    detail: ev.content || '',
+    kind: 'slow_think',
+  });
+}
+
+function _endMemberBubble(s, ev){
+  const ms = s.memberStates[ev.delegate_id];
+  if (!ms) return;
+  _finalizeAssistantRender(ms);
+  if (ms.replyBlock){
+    const spin = ms.replyBlock.bodyEl.querySelector('.thinking-inline');
+    if (spin) spin.remove();
+    ms.thinkLive = false;
+    _collapseThink(ms.replyBlock, ms.thinkSteps);
   }
 }
 
@@ -2328,9 +2748,29 @@ async function reconnectToTask(sessionId, taskId){
       currentAgentId = data.session.agent_id;
       selectAgent(data.session.agent_id, true);
     }
+    if (data.session && data.session.conversation_type === 'group' && data.session.group_id) {
+      currentGroupId = data.session.group_id;
+      await _initGroupMode(data.session.group_id);
+    } else if (currentGroupId) {
+      _exitGroupMode();
+    }
     (data.messages || []).forEach(m => {
-      if (m.role === 'user') appendUserMsg(m.content, m.id);
-      else if (m.role === 'assistant') appendAssistantMsg(m.content, m.id);
+      if (m.role === 'user') {
+        appendUserMsg(m.content, m.id);
+      } else if (m.role === 'assistant') {
+        if (m.speaker && m.speaker !== 'host') {
+          _appendSpeakerBubble(_identityFor({
+            speaker: m.speaker,
+            speaker_name: m.speaker_name,
+          }), m.content, m.id);
+        } else if (m.speaker === 'host') {
+          const identity = _identityFor({speaker: 'host', speaker_name: m.speaker_name || '主持人'});
+          identity.color = '#1a73e8';
+          _appendSpeakerBubble(identity, m.content, m.id);
+        } else {
+          appendAssistantMsg(m.content, m.id);
+        }
+      }
     });
     setUserMsgCount(_countUserMessages(data.messages));
   } catch(e) {
@@ -2341,8 +2781,8 @@ async function reconnectToTask(sessionId, taskId){
   // 设置运行状态
   showThinking(); setRunning(true);
 
-  // 创建回复块用于接收回放+实时事件
-  const replyBlock = _createReplyBlock();
+  // 创建回复块用于接收回放+实时事件（群聊由成员气泡自行创建）
+  const replyBlock = currentGroupId ? null : _createReplyBlock();
   currentStreamState = _createStreamState(replyBlock);
 
   _connectToStream(taskId, {
@@ -2692,6 +3132,10 @@ function executeSlashCommand(cmd){
 
 function onInputBoxInput(el){
   autoResize(el);
+  // 输入框被清空时，丢弃已记录的 @ 提及（否则会残留到下一次提问）
+  if (!String(el.value || '').trim() && _atSelectedMentions.length) {
+    _atSelectedMentions = [];
+  }
   if (_slashMode === 'agents' || _slashMode === 'models' || _slashMode === 'context') {
     const v = el.value;
     if (!v || v[0] !== '/') {
@@ -2728,13 +3172,18 @@ function _moveSlashSelection(delta){
   });
 }
 
-/* ====== @ 文件路径提及 ====== */
+/* ====== @ 提及（群成员 / 文件） ====== */
 
-const AT_MAX_RESULTS = 30;
+const AT_MAX_RESULTS = 200;      // 单组候选上限，折叠时再按 N 截断
+const AT_GROUP_VISIBLE = 4;      // N：每组 3 条匹配 + 第 4 条「...」
+const AT_EXPANDED_MAX = 100;     // 展开态单组最大行数
 
 let _atOpen = false;
-let _atMatches = [];
-let _atIndex = 0;
+let _atGroups = [];              // [{key:'agents'|'files', label, items:[...]}]
+let _atRows = [];                // 扁平可见行 {kind:'header'|'item'|'more'|'collapse', group, item}
+let _atIndex = 0;                // 指向 _atRows 中可选行（header 跳过）
+let _atExpandedGroup = null;     // null | 'agents' | 'files'
+let _atSelectedMentions = [];    // [{id, name}]：确认成员时写入，用于上报 mention_agent_ids
 let _atToken = null;
 let _atDismissed = false;
 let _atDismissedTokenStart = -1;
@@ -2746,6 +3195,60 @@ function _clearAtDismissed(){
   _atDismissed = false;
   _atDismissedTokenStart = -1;
 }
+
+/* ---- 提及文本解析 ---- */
+
+// @名称 的边界计数：名称右侧不能紧跟字母/数字/汉字，避免「@张三」命中「@张三丰」
+function _countAtMentions(text, name){
+  const needle = '@' + name;
+  let count = 0, idx = text.indexOf(needle);
+  while (idx >= 0){
+    const tail = text.charAt(idx + needle.length);
+    if (!tail || !/[0-9A-Za-z_\u4e00-\u9fff]/.test(tail)) count++;
+    idx = text.indexOf(needle, idx + 1);
+  }
+  return count;
+}
+
+function _atGroupMemberAgents(){
+  if (!currentGroupId || !currentGroup) return [];
+  const out = [];
+  (currentGroup.member_agent_ids || []).forEach(id => {
+    const a = agentMap[id];
+    if (a && a.name) out.push(a);
+  });
+  return out;
+}
+
+function _atResolveMentionIds(text){
+  if (!currentGroupId || !currentGroup) return [];
+  const byName = {};                       // name -> [member...]（含重名）
+  _atGroupMemberAgents().forEach(a => {
+    (byName[a.name] || (byName[a.name] = [])).push(a);
+  });
+  const ids = [];
+  const push = (id) => { if (id && !ids.includes(id)) ids.push(id); };
+
+  for (const name of Object.keys(byName)){
+    const occ = _countAtMentions(text, name);
+    if (!occ) continue;
+    const tracked = _atSelectedMentions
+      .filter(x => x && x.name === name).map(x => x.id);
+    // 先按正文出现次数放入显式选择的成员（区分重名），
+    // 剩余出现次数用群成员顺序补齐，等价于手打 @名称 的兜底
+    tracked.slice(0, occ).forEach(push);
+    let remain = occ - Math.min(occ, tracked.length);
+    for (const m of byName[name]){
+      if (remain <= 0) break;
+      if (ids.includes(m.id)) continue;
+      push(m.id);
+      remain -= 1;
+    }
+  }
+  return ids;
+}
+
+/* ---- 输入框 token 识别 ---- */
 
 function _atQueryFromInput(value, cursorPos){
   if (!value) return null;
@@ -2877,8 +3380,10 @@ function hideAtMenu(opts){
     _clearAtDismissed();
   }
   _atOpen = false;
-  _atMatches = [];
+  _atGroups = [];
+  _atRows = [];
   _atIndex = 0;
+  _atExpandedGroup = null;
   _atToken = null;
   if (_slashOpen) return;
   const menu = document.getElementById('slashMenu');
@@ -2890,54 +3395,186 @@ function _atDisplayPath(entry){
   return entry.type === 'dir' ? p + '/' : p;
 }
 
-function _renderAtMenu(matches, opts){
+/* ---- 分组构建 ---- */
+
+function _atAgentMatches(query){
+  const members = _atGroupMemberAgents();
+  if (!members.length) return [];
+  const q = String(query || '').trim().toLowerCase();
+  const scored = [];
+  members.forEach((agent, index) => {
+    const name = String(agent.name || '');
+    const desc = String(agent.description || '');
+    let score = 0;
+    if (q) {
+      const lname = name.toLowerCase();
+      const ldesc = desc.toLowerCase();
+      if (lname === q) score = 1000;
+      else if (lname.startsWith(q)) score = 800;
+      else if (lname.includes(q)) score = 500;
+      else if (ldesc.includes(q)) score = 200;
+      if (!score) return;
+    }
+    scored.push({ agent, index, score });
+  });
+  if (q) {
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.index - b.index;
+    });
+  }
+  return scored.slice(0, AT_MAX_RESULTS).map(s => ({
+    kind: 'agent',
+    id: s.agent.id,
+    name: s.agent.name,
+    description: s.agent.description || '',
+    avatar: s.agent.avatar || '',
+    agent: s.agent,
+  }));
+}
+
+async function _atBuildGroups(query){
+  const groups = [];
+  const agentItems = _atAgentMatches(query);
+  if (agentItems.length) {
+    groups.push({ key: 'agents', label: '成员', items: agentItems });
+  }
+  let index = null;
+  try {
+    index = await _ensureAtFileIndex();
+  } catch (_) {
+    index = null;
+  }
+  if (index) {
+    const files = _getAtMatches(index, query).map(e => ({
+      kind: 'file',
+      name: e.name,
+      path: e.path,
+      type: e.type,
+    }));
+    if (files.length) {
+      groups.push({ key: 'files', label: '文件', items: files });
+    }
+  }
+  return groups;
+}
+
+function _atBuildRows(){
+  const rows = [];
+  const expanded = _atExpandedGroup;
+  _atGroups.forEach(group => {
+    if (expanded && expanded !== group.key) return;   // 展开态只显示该组
+    const isExpanded = expanded === group.key;
+    rows.push({ kind: 'header', group: group.key, label: group.label, count: group.items.length });
+    if (isExpanded) {
+      group.items.slice(0, AT_EXPANDED_MAX).forEach(item => {
+        rows.push({ kind: 'item', group: group.key, item });
+      });
+      if (group.items.length > 1) rows.push({ kind: 'collapse', group: group.key });
+      return;
+    }
+    const visible = group.items.slice(0, AT_GROUP_VISIBLE - 1);
+    visible.forEach(item => rows.push({ kind: 'item', group: group.key, item }));
+    if (group.items.length > visible.length) {
+      rows.push({ kind: 'more', group: group.key, remaining: group.items.length - visible.length });
+    }
+  });
+  return rows;
+}
+
+function _atSelectableIndexes(){
+  const out = [];
+  _atRows.forEach((row, i) => { if (row.kind !== 'header') out.push(i); });
+  return out;
+}
+
+/* ---- 渲染 ---- */
+
+function _renderAtMenu(opts){
   const menu = document.getElementById('slashMenu');
   if (!menu) return;
-  const hint = '<div class="slash-menu-hint">↑↓选择，Tab/Enter确认，Esc取消</div>';
-  if (opts && opts.loading) {
-    menu.innerHTML = hint + '<div class="slash-item slash-item-empty">加载文件列表…</div>';
+  const options = opts || {};
+  if (options.loading || options.error) {
+    const hint = '<div class="slash-menu-hint">↑↓选择 · Enter 确认 · Esc 取消</div>';
+    const body = options.loading
+      ? '<div class="slash-item slash-item-empty">加载文件列表…</div>'
+      : '<div class="slash-item slash-item-empty">无法加载文件列表</div>';
+    menu.innerHTML = hint + body;
     menu.style.display = '';
     _atOpen = true;
     _slashOpen = false;
     return;
   }
-  if (opts && opts.error) {
-    menu.innerHTML = hint +
-      '<div class="slash-item slash-item-empty">无法加载文件列表</div>';
-    menu.style.display = '';
-    _atOpen = true;
-    _slashOpen = false;
-    return;
-  }
-  if (!matches.length) {
+
+  const rows = _atBuildRows();
+  if (!rows.length) {
     hideAtMenu();
     return;
   }
-
-  if (_atMatches.length !== matches.length ||
-      _atMatches.some((m, i) => m.path !== matches[i].path || m.type !== matches[i].type)) {
-    _atIndex = 0;
-  } else {
-    _atIndex = Math.max(0, Math.min(_atIndex, matches.length - 1));
+  const selectable = [];
+  rows.forEach((row, i) => { if (row.kind !== 'header') selectable.push(i); });
+  if (!selectable.length) {
+    hideAtMenu();
+    return;
   }
-  _atMatches = matches;
+  if (_atIndex < 0 || !selectable.includes(_atIndex)) _atIndex = selectable[0];
+
+  _atRows = rows;
   _atOpen = true;
   _slashOpen = false;
 
-  menu.innerHTML = hint + matches.map((e, i) => {
+  const hintText = _atExpandedGroup
+    ? '↑↓选择 · Enter 确认 · Esc 收起'
+    : '↑↓选择 · Enter 确认 · 选中「…」展开更多';
+  let html = '<div class="slash-menu-hint">' + escapeHtml(hintText) + '</div>';
+
+  rows.forEach((row, i) => {
+    if (row.kind === 'header') {
+      html += '<div class="at-group-header"><span>' + escapeHtml(row.label) +
+        '</span><span class="at-group-count">' + escapeHtml(String(row.count)) + '</span></div>';
+      return;
+    }
+    if (row.kind === 'more') {
+      const active = i === _atIndex ? ' active' : '';
+      html += '<div class="slash-item at-item at-item-more' + active + '" role="option" data-idx="' + i +
+        '" onclick="selectAtRow(' + i + ')">… 还有 ' + escapeHtml(String(row.remaining)) + ' 项</div>';
+      return;
+    }
+    if (row.kind === 'collapse') {
+      html += '<div class="slash-item at-item at-item-collapse" role="option" data-idx="' + i +
+        '" onclick="selectAtRow(' + i + ')">收起（Esc）</div>';
+      return;
+    }
+    const item = row.item;
     const active = i === _atIndex ? ' active' : '';
-    const kind = e.type === 'dir' ? '文件夹' : '文件';
-    const display = _atDisplayPath(e);
-    const base = e.name + (e.type === 'dir' ? '/' : '');
-    const parent = e.path.includes('/')
-      ? 'data/' + e.path.slice(0, e.path.lastIndexOf('/') + 1)
+    if (item.kind === 'agent') {
+      const avatar = _agentAvatarSrc(item.agent);
+      const desc = item.description || '群成员';
+      html += '<div class="slash-item at-item at-item-agent' + active + '" role="option" data-idx="' + i +
+        '" onclick="selectAtRow(' + i + ')">' +
+        '<img class="at-item-avatar" alt="" src="' + escapeHtml(avatar) +
+        '" onerror="this.onerror=null;this.src=\'' + DEFAULT_AGENT_AVATAR + '\'">' +
+        '<span class="slash-item-name at-item-name">@' + escapeHtml(item.name) + '</span>' +
+        '<span class="slash-item-desc at-item-desc" title="' + escapeHtml(desc) + '">' +
+        escapeHtml(desc) + '</span>' +
+        '<span class="at-item-kind">成员</span></div>';
+      return;
+    }
+    const kind = item.type === 'dir' ? '文件夹' : '文件';
+    const display = _atDisplayPath(item);
+    const base = item.name + (item.type === 'dir' ? '/' : '');
+    const parent = item.path.includes('/')
+      ? 'data/' + item.path.slice(0, item.path.lastIndexOf('/') + 1)
       : 'data/';
-    return `<div class="slash-item at-item${active}" role="option" data-idx="${i}"` +
-      ` onclick="selectAtItem(${i})">` +
-      `<span class="slash-item-name at-item-name">${escapeHtml(base)}</span>` +
-      `<span class="slash-item-desc at-item-path" title="${escapeHtml(display)}">${escapeHtml(parent)}</span>` +
-      `<span class="at-item-kind">${kind}</span></div>`;
-  }).join('');
+    html += '<div class="slash-item at-item' + active + '" role="option" data-idx="' + i +
+      '" onclick="selectAtRow(' + i + ')">' +
+      '<span class="slash-item-name at-item-name">' + escapeHtml(base) + '</span>' +
+      '<span class="slash-item-desc at-item-path" title="' + escapeHtml(display) + '">' +
+      escapeHtml(parent) + '</span>' +
+      '<span class="at-item-kind">' + kind + '</span></div>';
+  });
+
+  menu.innerHTML = html;
   menu.style.display = '';
 
   const activeEl = menu.querySelector('.slash-item.active');
@@ -2945,6 +3582,8 @@ function _renderAtMenu(matches, opts){
     activeEl.scrollIntoView({ block: 'nearest' });
   }
 }
+
+/* ---- 更新 / 选择 ---- */
 
 async function updateAtMenu(){
   const input = document.getElementById('inputBox');
@@ -2970,21 +3609,12 @@ async function updateAtMenu(){
   hideSlashMenu();
 
   const seq = ++_atUpdateSeq;
-  if (!_atFileIndex) {
-    _renderAtMenu([], { loading: true });
+  const hasAgents = !!currentGroupId && _atGroupMemberAgents().length > 0;
+  if (!_atFileIndex && !hasAgents) {
+    _renderAtMenu({ loading: true });
   }
 
-  let index;
-  try {
-    index = await _ensureAtFileIndex();
-  } catch (_) {
-    if (seq !== _atUpdateSeq) return;
-    const still = _atQueryFromInput(input.value, input.selectionStart);
-    if (!still || still.start !== token.start) return;
-    _atToken = still;
-    _renderAtMenu([], { error: true });
-    return;
-  }
+  const groups = await _atBuildGroups(token.query);
   if (seq !== _atUpdateSeq) return;
 
   const still = _atQueryFromInput(input.value, input.selectionStart);
@@ -2992,29 +3622,47 @@ async function updateAtMenu(){
   if (_atDismissed && still.start === _atDismissedTokenStart) return;
 
   _atToken = still;
-  const matches = _getAtMatches(index, still.query);
-  if (!matches.length) {
+  _atGroups = groups;
+  if (!groups.length) {
     // 无匹配：隐藏面板，不抑制，方便回退字符后再次出现
     hideAtMenu();
     return;
   }
-  _renderAtMenu(matches);
+  // 展开的组已无匹配 → 自动收起，回到多组折叠态
+  if (_atExpandedGroup && !groups.some(g => g.key === _atExpandedGroup)) {
+    _atExpandedGroup = null;
+  }
+  _renderAtMenu();
 }
 
-function selectAtItem(idx){
-  if (idx < 0 || idx >= _atMatches.length) return;
+function selectAtRow(idx){
+  const row = _atRows[idx];
+  if (!row) return;
+  if (row.kind === 'more') {
+    _atExpandedGroup = row.group;
+    _atIndex = -1;
+    _renderAtMenu();
+    _atFocusInput();
+    return;
+  }
+  if (row.kind === 'collapse') {
+    _atExpandedGroup = null;
+    _atIndex = -1;
+    _renderAtMenu();
+    _atFocusInput();
+    return;
+  }
+  if (row.kind !== 'item') return;
   _atIndex = idx;
   confirmAtItem();
 }
 
-function confirmAtItem(){
+function _atFocusInput(){
   const input = document.getElementById('inputBox');
-  if (!input || !_atMatches.length) return;
-  const entry = _atMatches[_atIndex] || _atMatches[0];
-  const token = _atToken || _atQueryFromInput(input.value, input.selectionStart);
-  if (!token || !entry) return;
+  if (input) input.focus();
+}
 
-  const insert = '`' + _atDisplayPath(entry) + '`';
+function _atInsertText(input, token, insert){
   const before = input.value.slice(0, token.start);
   const after = input.value.slice(token.end);
   input.value = before + insert + after;
@@ -3025,13 +3673,45 @@ function confirmAtItem(){
   input.setSelectionRange(caret, caret);
 }
 
+function confirmAtItem(){
+  const input = document.getElementById('inputBox');
+  if (!input) return;
+  const row = _atRows[_atIndex];
+  if (!row || row.kind !== 'item') return;
+  const item = row.item;
+  const token = _atToken || _atQueryFromInput(input.value, input.selectionStart);
+  if (!token || !item) return;
+
+  if (item.kind === 'agent') {
+    // 成员：插入 @名称 + 空格（空格用于结束 token），id 另行记录
+    const name = String(item.name || '').trim();
+    if (!name) return;
+    if (item.id) {
+      const exists = _atSelectedMentions.some(m => m && m.id === item.id && m.name === name);
+      if (!exists) _atSelectedMentions.push({ id: item.id, name });
+    }
+    _atInsertText(input, token, '@' + name + ' ');
+    return;
+  }
+
+  _atInsertText(input, token, '`' + _atDisplayPath(item) + '`');
+}
+
 function _moveAtSelection(delta){
-  if (!_atOpen || !_atMatches.length) return;
-  _atIndex = (_atIndex + delta + _atMatches.length) % _atMatches.length;
+  if (!_atOpen) return;
+  const selectable = _atSelectableIndexes();
+  if (!selectable.length) return;
+  const pos = selectable.indexOf(_atIndex);
+  const next = pos < 0
+    ? 0
+    : selectable[(pos + delta + selectable.length) % selectable.length];
+  _atIndex = next;
   const menu = document.getElementById('slashMenu');
   if (!menu) return;
-  menu.querySelectorAll('.slash-item').forEach((el, i) => {
-    el.classList.toggle('active', i === _atIndex);
+  const rows = menu.querySelectorAll('.slash-item');
+  rows.forEach(el => {
+    const idx = Number(el.getAttribute('data-idx'));
+    el.classList.toggle('active', idx === _atIndex);
   });
   const activeEl = menu.querySelector('.slash-item.active');
   if (activeEl && typeof activeEl.scrollIntoView === 'function') {
@@ -3066,6 +3746,9 @@ async function sendMessage(){
   hasNewContentSinceScroll = false;
   _updateScrollButton();
 
+  // @ 指定群成员：只在群聊生效，且以正文中仍保留的 @名称 为准
+  const mentionIds = _atResolveMentionIds(text);
+
   const hadFile = !!currentFile;
   const displayText = hadFile
     ? (text || '(无文本问题)') + '\n\n[已上传文件] ' + currentFile.name
@@ -3073,6 +3756,7 @@ async function sendMessage(){
   input.value = ''; autoResize(input);
   hideAtMenu();
   hideSlashMenu();
+  _atSelectedMentions = [];
   const userMsgNode = appendUserMsg(displayText);
   showThinking(); setRunning(true);
 
@@ -3080,17 +3764,22 @@ async function sendMessage(){
   if (hadFile){
     const fd = new FormData();
     if (currentSessionId) fd.append('session_id', currentSessionId);
-    if (currentAgentId) fd.append('agent_id', currentAgentId);
+    if (currentGroupId) fd.append('group_id', currentGroupId);
+    else if (currentAgentId) fd.append('agent_id', currentAgentId);
     if (currentModelId) fd.append('model_id', currentModelId);
     fd.append('context_mode', currentContextMode);
     fd.append('collaboration_mode', currentCollaborationMode);
     fd.append('message', text);
+    if (mentionIds.length) fd.append('mention_agent_ids', JSON.stringify(mentionIds));
     fd.append('file', currentFile);
     const res = await fetch('/api/chat',{ method:'POST', body:fd });
     data = await res.json();
   } else {
-    const payload = {session_id: currentSessionId, message: text, agent_id: currentAgentId, context_mode: currentContextMode, collaboration_mode: currentCollaborationMode};
+    const payload = {session_id: currentSessionId, message: text, context_mode: currentContextMode, collaboration_mode: currentCollaborationMode};
+    if (currentGroupId) payload.group_id = currentGroupId;
+    else payload.agent_id = currentAgentId;
     if (currentModelId) payload.model_id = currentModelId;
+    if (mentionIds.length) payload.mention_agent_ids = mentionIds;
     const res = await fetch('/api/chat',{
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify(payload),
@@ -3144,10 +3833,23 @@ function handleKey(e){
   if (_atOpen){
     if (e.key === 'ArrowDown'){ e.preventDefault(); _moveAtSelection(1); return; }
     if (e.key === 'ArrowUp'){ e.preventDefault(); _moveAtSelection(-1); return; }
-    if (e.key === 'Escape'){ e.preventDefault(); hideAtMenu({ dismiss: true }); return; }
+    if (e.key === 'Escape'){
+      e.preventDefault();
+      if (_atExpandedGroup) {
+        // 展开态：先收回多组折叠态，再按一次才关闭面板
+        _atExpandedGroup = null;
+        _atIndex = -1;
+        _renderAtMenu();
+      } else {
+        hideAtMenu({ dismiss: true });
+      }
+      return;
+    }
     if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)){
       e.preventDefault();
-      confirmAtItem();
+      const row = _atRows[_atIndex];
+      if (row && (row.kind === 'more' || row.kind === 'collapse')) selectAtRow(_atIndex);
+      else confirmAtItem();
       return;
     }
     if (e.key === ' ' || e.code === 'Space'){
@@ -4131,6 +4833,325 @@ function _saveFileViewMode(mode){
   try { localStorage.setItem(FILE_VIEW_KEY, mode); } catch (_) {}
 }
 
+function _readFileFocusMode(){
+  try {
+    return localStorage.getItem(FILE_FOCUS_KEY) === '1';
+  } catch (_) {
+    return false;
+  }
+}
+
+function _saveFileFocusMode(on){
+  try { localStorage.setItem(FILE_FOCUS_KEY, on ? '1' : '0'); } catch (_) {}
+}
+
+function _extractRecentStockCodes(maxCodes){
+  const max = Math.max(1, Number(maxCodes) || 2);
+  const root = document.getElementById('messages');
+  const text = root ? (root.innerText || root.textContent || '') : '';
+  if (!text || !/data[/\\]/i.test(text)) return [];
+  const lastAt = Object.create(null);
+  DATA_PATH_RE.lastIndex = 0;
+  let match;
+  while ((match = DATA_PATH_RE.exec(text)) !== null) {
+    let raw = match[0].replace(/[.,;:!?，。；：！？、）)】》」』]+$/u, '');
+    raw = raw.replace(/\\/g, '/');
+    const parts = raw.split('/').filter(Boolean);
+    for (let i = 0; i < parts.length; i++) {
+      if (!STOCK_CODE_SEG_RE.test(parts[i])) continue;
+      lastAt[parts[i]] = match.index + match[0].length;
+    }
+  }
+  return Object.keys(lastAt)
+    .sort(function(a, b){ return lastAt[b] - lastAt[a]; })
+    .slice(0, max);
+}
+
+function _scheduleChatFileFocusRefresh(){
+  if (!_chatFileFocusMode) return;
+  if (_chatFileFocusTimer) clearTimeout(_chatFileFocusTimer);
+  _chatFileFocusTimer = setTimeout(function(){
+    _chatFileFocusTimer = null;
+    _refreshChatFileFocusView();
+  }, 400);
+}
+
+function _focusFolderPaths(groups){
+  const paths = Object.create(null);
+  (groups || []).forEach(function(g){
+    (g.folders || []).forEach(function(f){
+      if (f && f.path) paths[f.path] = true;
+    });
+  });
+  return paths;
+}
+
+function _createChatFileFocusDirRow(folder, code){
+  const path = folder.path || '';
+  const parent = folder.parent || '';
+  const labelPath = parent ? (parent + '/' + (folder.name || '')) : (folder.name || path);
+  const node = {
+    name: labelPath,
+    path: path,
+    type: 'dir',
+    hasChildren: !!(folder.hasChildren || (folder.children && folder.children.length)),
+    ext: '',
+  };
+  const div = _createChatFileRow(node, 0);
+  const row = div.querySelector('.tree-row');
+  if (row) {
+    row.classList.add('tree-focus-row');
+    const nameEl = row.querySelector('.name');
+    if (nameEl) {
+      nameEl.textContent = '';
+      const badge = document.createElement('span');
+      badge.className = 'tree-focus-code';
+      badge.textContent = code || folder.name || '';
+      nameEl.appendChild(badge);
+      nameEl.appendChild(document.createTextNode(labelPath));
+      nameEl.title = 'data/' + path;
+    }
+  }
+  const childrenEl = div.querySelector('.tree-children');
+  const arrow = div.querySelector('.arrow');
+  const loadingEl = div.querySelector('.tree-loading');
+  const kids = folder.children || [];
+  if (childrenEl && kids.length) {
+    if (loadingEl) loadingEl.style.display = 'none';
+    kids.forEach(function(child){
+      childrenEl.appendChild(_createChatFileRow(child, 1));
+      if (child.type === 'file') _chatFileCount += 1;
+    });
+    _chatFileLoadedPaths[path] = true;
+    childrenEl.classList.add('open');
+    if (arrow) arrow.classList.add('open');
+  } else if (childrenEl && arrow && node.hasChildren) {
+    // keep collapsed until user opens; mark not loaded
+  } else if (arrow && kids.length === 0) {
+    arrow.textContent = '';
+  }
+  return div;
+}
+
+function _createChatFileFocusIconItem(folder, code){
+  const path = folder.path || '';
+  const parent = folder.parent || '';
+  const labelPath = parent ? (parent + '/' + (folder.name || '')) : (folder.name || path);
+  const node = {
+    name: labelPath,
+    path: path,
+    type: 'dir',
+    hasChildren: !!(folder.hasChildren || (folder.children && folder.children.length)),
+  };
+  const btn = _createChatFileIconItem(node);
+  btn.classList.add('file-focus-item');
+  btn.title = 'data/' + path;
+  const badge = document.createElement('span');
+  badge.className = 'file-focus-badge';
+  badge.textContent = code || folder.name || '';
+  btn.insertBefore(badge, btn.firstChild);
+  return btn;
+}
+
+function _renderChatFileFocusListView(groups, rootNodes){
+  const tree = document.getElementById('chatFileTree');
+  if (!tree) return;
+  tree.innerHTML = '';
+  _chatFileActiveRow = null;
+  _chatFileCount = 0;
+  const focusPaths = _focusFolderPaths(groups);
+  let focusCount = 0;
+  (groups || []).forEach(function(g){
+    (g.folders || []).forEach(function(folder){
+      tree.appendChild(_createChatFileFocusDirRow(folder, g.code));
+      focusCount += 1;
+    });
+  });
+  const others = (rootNodes || []).filter(function(n){
+    return !(n && n.path && focusPaths[n.path]);
+  });
+  if (focusCount && others.length) {
+    const sep = document.createElement('div');
+    sep.className = 'files-focus-sep';
+    sep.textContent = '其他';
+    tree.appendChild(sep);
+  }
+  others.forEach(function(node){
+    tree.appendChild(_createChatFileRow(node, 0));
+    if (node.type === 'file') _chatFileCount += 1;
+  });
+  if (!focusCount && !others.length) {
+    tree.innerHTML = '<div class="files-empty">暂无文件</div>';
+  }
+  _updateChatFileCount();
+  _updateFilesViewChrome();
+  if (_chatFileActivePath) _syncChatFileTreeActive(_chatFileActivePath, 'file');
+}
+
+function _renderChatFileFocusIconRoot(groups, rootNodes){
+  const tree = document.getElementById('chatFileTree');
+  if (!tree) return;
+  tree.innerHTML = '';
+  _chatFileActiveRow = null;
+  _chatFileIconPath = '';
+  const focusPaths = _focusFolderPaths(groups);
+  const items = [];
+  (groups || []).forEach(function(g){
+    (g.folders || []).forEach(function(folder){
+      items.push({ kind: 'focus', folder: folder, code: g.code });
+    });
+  });
+  const others = (rootNodes || []).filter(function(n){
+    return !(n && n.path && focusPaths[n.path]);
+  });
+  if (!items.length && !others.length) {
+    tree.innerHTML = '<div class="files-empty">该目录为空</div>';
+    _recountVisibleFiles([]);
+    _updateFilesViewChrome();
+    return;
+  }
+  items.forEach(function(it){
+    tree.appendChild(_createChatFileFocusIconItem(it.folder, it.code));
+  });
+  if (items.length && others.length) {
+    const sep = document.createElement('div');
+    sep.className = 'files-focus-sep';
+    sep.style.gridColumn = '1 / -1';
+    sep.textContent = '其他';
+    tree.appendChild(sep);
+  }
+  others.forEach(function(node){
+    tree.appendChild(_createChatFileIconItem(node));
+  });
+  _chatFileIconNodes = items.map(function(it){
+    return {
+      name: (it.folder.parent ? it.folder.parent + '/' : '') + (it.folder.name || ''),
+      path: it.folder.path,
+      type: 'dir',
+      hasChildren: !!(it.folder.hasChildren || (it.folder.children && it.folder.children.length)),
+    };
+  }).concat(others);
+  let count = 0;
+  items.forEach(function(it){
+    (it.folder.children || []).forEach(function(c){
+      if (c.type === 'file') count += 1;
+    });
+  });
+  others.forEach(function(n){
+    if (n.type === 'file') count += 1;
+  });
+  _chatFileCount = count;
+  _updateChatFileCount();
+  _updateFilesViewChrome();
+  if (_chatFileActivePath) _syncChatFileTreeActive(_chatFileActivePath, 'file');
+}
+
+function _applyChatFileFocusRender(){
+  if (_chatFileViewMode === 'icons') {
+    if (_chatFileIconPath) {
+      // deep navigation stays on current icon path; only refresh root when at focus root
+      _updateFilesViewChrome();
+      return;
+    }
+    _renderChatFileFocusIconRoot(_chatFileFocusGroups, _chatFileRootNodes);
+  } else {
+    _renderChatFileFocusListView(_chatFileFocusGroups, _chatFileRootNodes);
+  }
+}
+
+function _refreshChatFileFocusView(){
+  if (!_chatFileFocusMode) return;
+  const tree = document.getElementById('chatFileTree');
+  if (!tree) return;
+  const codes = _extractRecentStockCodes(2);
+  _chatFileFocusCodes = codes;
+  const seq = ++_chatFileFocusSeq;
+
+  if (!codes.length) {
+    fetch('/api/files/children')
+      .then(function(res){
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function(data){
+        if (seq !== _chatFileFocusSeq || !_chatFileFocusMode) return;
+        _chatFileFocusGroups = [];
+        _chatFileRootNodes = data || [];
+        _chatFileLoadedPaths = Object.create(null);
+        if (_chatFileViewMode === 'icons' && _chatFileIconPath) {
+          _openChatFileIconDir(_chatFileIconPath, '');
+        } else {
+          _renderChatFileTree(_chatFileRootNodes);
+        }
+      })
+      .catch(function(err){
+        if (seq !== _chatFileFocusSeq) return;
+        tree.innerHTML = '<div class="files-empty">加载失败: ' + escapeHtml(err.message || '') + '</div>';
+      });
+    return;
+  }
+
+  Promise.all([
+    fetch('/api/files/by-codes?codes=' + encodeURIComponent(codes.join(',')))
+      .then(function(res){
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      }),
+    fetch('/api/files/children')
+      .then(function(res){
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      }),
+  ]).then(function(parts){
+    if (seq !== _chatFileFocusSeq || !_chatFileFocusMode) return;
+    _chatFileFocusGroups = parts[0] || [];
+    _chatFileRootNodes = parts[1] || [];
+    _chatFileLoadedPaths = Object.create(null);
+    if (_chatFileViewMode === 'icons' && _chatFileIconPath) {
+      _openChatFileIconDir(_chatFileIconPath, '');
+      return;
+    }
+    _applyChatFileFocusRender();
+  }).catch(function(err){
+    if (seq !== _chatFileFocusSeq) return;
+    tree.innerHTML = '<div class="files-empty">加载失败: ' + escapeHtml(err.message || '') + '</div>';
+  });
+}
+
+function setChatFileFocusMode(on){
+  const next = !!on;
+  if (next === _chatFileFocusMode) {
+    if (next) _refreshChatFileFocusView();
+    return;
+  }
+  _chatFileFocusMode = next;
+  _saveFileFocusMode(next);
+  _updateFilesFocusChrome();
+  _chatFileLoadedPaths = Object.create(null);
+  _chatFileIconPath = '';
+  if (_chatFileFocusMode) {
+    _refreshChatFileFocusView();
+  } else {
+    _chatFileFocusCodes = [];
+    _chatFileFocusGroups = [];
+    initChatFileTree(true);
+  }
+}
+
+function _updateFilesFocusChrome(){
+  const btn = document.getElementById('filesContextFocus');
+  if (!btn) return;
+  const on = !!_chatFileFocusMode;
+  btn.classList.toggle('active', on);
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  const label = btn.querySelector('.files-focus-label');
+  if (label) {
+    const off = label.getAttribute('data-off') || '跟随对话';
+    const onText = label.getAttribute('data-on') || '跟随中';
+    label.textContent = on ? onText : off;
+  }
+}
+
 function _updateFilesViewChrome(){
   const tree = document.getElementById('chatFileTree');
   const nav = document.getElementById('filesIconNav');
@@ -4388,6 +5409,10 @@ function _chatFileIconGoBack(){
   const parent = parts.join('/');
   if (!parent) {
     _chatFileIconPath = '';
+    if (_chatFileFocusMode && _chatFileFocusCodes.length) {
+      _applyChatFileFocusRender();
+      return;
+    }
     _recountVisibleFiles(_chatFileRootNodes);
     _renderChatFileIconView(_chatFileRootNodes);
     return;
@@ -4401,8 +5426,10 @@ function setChatFileViewMode(mode){
   _chatFileViewMode = next;
   _saveFileViewMode(next);
   _chatFileLoadedPaths = Object.create(null);
-  if (_chatFileViewMode === 'icons') {
-    _chatFileIconPath = '';
+  _chatFileIconPath = '';
+  if (_chatFileFocusMode && _chatFileFocusCodes.length) {
+    _applyChatFileFocusRender();
+  } else if (_chatFileViewMode === 'icons') {
     _renderChatFileIconView(_chatFileRootNodes);
   } else {
     _renderChatFileListView(_chatFileRootNodes);
@@ -4413,20 +5440,35 @@ function setChatFileViewMode(mode){
 
 function _initFilesViewToggle(){
   _chatFileViewMode = _readFileViewMode();
+  _chatFileFocusMode = _readFileFocusMode();
   _updateFilesViewChrome();
+  _updateFilesFocusChrome();
   const listBtn = document.getElementById('filesViewList');
   const iconsBtn = document.getElementById('filesViewIcons');
   const back = document.getElementById('filesIconBack');
+  const focusBtn = document.getElementById('filesContextFocus');
   if (listBtn) listBtn.addEventListener('click', function(){ setChatFileViewMode('list'); });
   if (iconsBtn) iconsBtn.addEventListener('click', function(){ setChatFileViewMode('icons'); });
   if (back) back.addEventListener('click', function(){ _chatFileIconGoBack(); });
+  if (focusBtn && !focusBtn.dataset.bound) {
+    focusBtn.dataset.bound = '1';
+    focusBtn.addEventListener('click', function(){
+      setChatFileFocusMode(!_chatFileFocusMode);
+    });
+  }
 }
 
-function initChatFileTree(){
+function initChatFileTree(skipToggleInit){
   const tree = document.getElementById('chatFileTree');
   if (!tree) return;
-  _initFilesViewToggle();
+  if (!skipToggleInit) _initFilesViewToggle();
   _chatFileLoadedPaths = Object.create(null);
+  _chatFileIconPath = '';
+  if (_chatFileFocusMode) {
+    tree.innerHTML = '<div class="files-empty">加载中...</div>';
+    _refreshChatFileFocusView();
+    return;
+  }
   tree.innerHTML = '<div class="files-empty">加载中...</div>';
   fetch('/api/files/children')
     .then(function(res){
@@ -4551,9 +5593,23 @@ window.addEventListener('DOMContentLoaded', () => {
   const params = new URLSearchParams(location.search);
   const sid = params.get('session');
   const aid = params.get('agent');
+  const gid = params.get('group');
   if (aid) currentAgentId = aid;
-  Promise.all([loadAgents(), loadModels()]).then(async () => {
-    _refreshAgentModelUI();
+  if (gid) currentGroupId = gid;
+  Promise.all([loadAgents(), loadGroups(), loadModels()]).then(async () => {
+    if (currentGroupId) {
+      const ok = await _initGroupMode(currentGroupId);
+      if (!ok) {
+        currentGroupId = null;
+        currentGroup = null;
+      }
+    }
+    // 无明确指定（URL 参数缺失或无效）时，默认激活胶囊中第一个成员
+    if (!currentGroupId && (!currentAgentId || !agentMap[currentAgentId])) {
+      currentAgentId = null;
+      await _selectFirstComposerEntry();
+    }
+    if (!currentGroupId) _refreshAgentModelUI();
     if (sid) {
       await loadSession(sid);
     } else {
@@ -4565,9 +5621,10 @@ window.addEventListener('DOMContentLoaded', () => {
 });
 
 function _autoReconnectRunning(){
-  if (!currentAgentId) return;
+  if (!currentAgentId && !currentGroupId) return;
   const running = allSessions.find(s =>
-    s.agent_id === currentAgentId && s.status === 'running' && s.current_task_id
+    s.status === 'running' && s.current_task_id &&
+    (currentGroupId ? s.group_id === currentGroupId : s.agent_id === currentAgentId)
   );
   if (running) {
     reconnectToTask(running.id, running.current_task_id);

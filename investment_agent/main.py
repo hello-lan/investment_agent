@@ -9,16 +9,18 @@ from .app.api.sessions import router as sessions_router
 from .app.api.settings import router as settings_router
 from .app.api.agents import router as agents_router
 from .app.api.subagents import router as subagents_router
+from .app.api.groups import router as groups_router
 from .app.api.skills import router as skills_router
 from .app.api.files import router as files_router
 from .app.api.observability import router as observability_router
 from .app.api.tools import router as tools_router
 from .app.api.stock_dashboard import router as stock_dashboard_router
 from .agent.skills.loader import init_skills_dir
+from .agent.group.host_engine import DEFAULT_HOST_PROMPT
 from .agent.tools.http_retrieve import set_instance_loaders
 from .agent.tools.run_command import set_project_root
 from .app.services.tool_instances import get_tool_instance, list_tool_instances
-from .app.services.subagent_seed import seed_default_subagents
+from .app.services.subagent_seed import load_builtin_subagents, migrate_seeded_builtins
 from .config import ROOT_DIR, resolve_skills_dir
 
 STATIC_DIR = ROOT_DIR / "investment_agent" / "app" / "static"
@@ -34,7 +36,7 @@ TABS = [
     {"label": "工具", "href": "/tools"},
     {"label": "模型", "href": "/model"},
     {"label": "看板", "href": "/dashboard"},
-    {"label": "统计", "href": "/observability"},
+    {"label": "运行观测", "href": "/observability"},
 ]
 
 
@@ -42,7 +44,8 @@ TABS = [
 async def lifespan(app: FastAPI):
     """应用生命周期：启动时初始化数据库、Skills、全局依赖"""
     await init_db()
-    await seed_default_subagents()
+    await load_builtin_subagents()
+    await migrate_seeded_builtins()
     # 注入 agent 包所需的全局依赖
     set_project_root(str(ROOT_DIR))
     set_instance_loaders(get_tool_instance, list_tool_instances)
@@ -58,6 +61,7 @@ app.include_router(sessions_router)
 app.include_router(settings_router)
 app.include_router(agents_router)
 app.include_router(subagents_router)
+app.include_router(groups_router)
 app.include_router(skills_router)
 app.include_router(files_router)
 app.include_router(observability_router)
@@ -76,7 +80,15 @@ async def index(request: Request):
 
 @app.get("/agents")
 async def agents_page(request: Request):
-    return templates.TemplateResponse("agents.html", {"request": request, "tabs": TABS, "active_tab": "Agent"})
+    return templates.TemplateResponse(
+        "agents.html",
+        {
+            "request": request,
+            "tabs": TABS,
+            "active_tab": "Agent",
+            "default_host_prompt": DEFAULT_HOST_PROMPT,
+        },
+    )
 
 
 @app.get("/skills")
@@ -101,7 +113,7 @@ async def dashboard_page(request: Request):
 
 @app.get("/observability")
 async def observability_page(request: Request):
-    return templates.TemplateResponse("observability.html", {"request": request, "tabs": TABS, "active_tab": "统计"})
+    return templates.TemplateResponse("observability.html", {"request": request, "tabs": TABS, "active_tab": "运行观测"})
 
 
 @app.get("/health")

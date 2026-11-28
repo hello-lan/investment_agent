@@ -3,7 +3,7 @@
 本文件定义 `full-financial-analysis` **步骤 5** 的多年综合报告结构。
 
 输入不是原始年报全文，而是步骤 4 已落盘的各年：
-`data/reports/md/{code}/{stem}.analysis.md`
+`data/reports/result/{code}/{stem}.analysis.md`
 
 `{stem}` 与该年 `prepare_financial_reports` 交回的 Markdown 文件名相同，不要改写成 `{code}_{year}年年度报告_{year}`。
 
@@ -24,11 +24,11 @@
 ## Output path
 
 ```
-data/reports/md/{code}/{code}_{start_year}-{end_year}_多年综合财务分析.md
+data/reports/result/{code}/{code}_{start_year}-{end_year}_多年综合财务分析.md
 ```
 
 例如近 3 年为 2023–2025：
-`data/reports/md/300124/300124_2023-2025_多年综合财务分析.md`
+`data/reports/result/300124/300124_2023-2025_多年综合财务分析.md`
 
 ---
 

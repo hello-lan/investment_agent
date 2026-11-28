@@ -68,7 +68,63 @@ def _detail_budget_status(event: dict) -> dict:
         "total_used": event.get("total_used"),
         "budget": event.get("budget"),
         "remaining": event.get("remaining"),
+        "round": event.get("round"),
         "delegate_id": event.get("delegate_id"),
+    }
+
+
+def _detail_round_start(event: dict) -> dict:
+    return {
+        "round": event.get("round"),
+        "max_rounds": event.get("max_rounds"),
+    }
+
+
+def _detail_group_notice(event: dict) -> dict:
+    return {
+        "round": event.get("round"),
+        "message": event.get("message"),
+    }
+
+
+def _detail_route(event: dict) -> dict:
+    return {
+        "round": event.get("round"),
+        "speaker": event.get("speaker"),
+        "speaker_name": event.get("speaker_name"),
+        "members": event.get("members"),
+        "instructions": [
+            str(x)[:300] for x in (event.get("instructions") or [])
+        ],
+    }
+
+
+def _detail_member_turn_start(event: dict) -> dict:
+    return {
+        "round": event.get("round"),
+        "speaker": event.get("speaker"),
+        "speaker_name": event.get("speaker_name"),
+        "delegate_id": event.get("delegate_id"),
+        "instruction": str(event.get("instruction") or "")[:300],
+    }
+
+
+def _detail_member_turn_end(event: dict) -> dict:
+    return {
+        "round": event.get("round"),
+        "speaker": event.get("speaker"),
+        "speaker_name": event.get("speaker_name"),
+        "delegate_id": event.get("delegate_id"),
+        "error": event.get("error"),
+    }
+
+
+def _detail_host_message(event: dict) -> dict:
+    return {
+        "round": event.get("round"),
+        "speaker": event.get("speaker"),
+        "speaker_name": event.get("speaker_name"),
+        "content": event.get("content"),
     }
 
 
@@ -85,12 +141,20 @@ _DETAIL_BUILDERS: dict[str, Callable[[dict], dict]] = {
     "step_start": _detail_step_start,
     "context_trim": _detail_context_trim,
     "budget_status": _detail_budget_status,
+    "round_start": _detail_round_start,
+    "group_notice": _detail_group_notice,
+    "route": _detail_route,
+    "member_turn_start": _detail_member_turn_start,
+    "member_turn_end": _detail_member_turn_end,
+    "host_message": _detail_host_message,
 }
 
 
 def _build_sub_detail(event_type: str, event: dict) -> dict | None:
     """构建子Agent事件（前缀 "sub_"）的 trace_detail。"""
     base: dict = {"delegate_id": event.get("delegate_id")}
+    if event.get("parent_delegate_id"):
+        base["parent_delegate_id"] = event.get("parent_delegate_id")
     if event.get("label"):
         base["label"] = event.get("label")
     base["depth"] = event.get("depth")
@@ -99,6 +163,15 @@ def _build_sub_detail(event_type: str, event: dict) -> dict | None:
         preview = event.get("task_preview")
         if preview:
             base["task_preview"] = str(preview)[:200]
+        return base
+    if "agent_end" in event_type:
+        base["status"] = event.get("status")
+        base["duration_ms"] = event.get("duration_ms")
+        if event.get("error"):
+            base["error"] = str(event.get("error"))[:200]
+        preview = event.get("result_preview")
+        if preview:
+            base["result_preview"] = str(preview)[:200]
         return base
     if "tool_call" in event_type:
         return {**base, "tool": event.get("tool"), "input": event.get("input")}
@@ -109,6 +182,22 @@ def _build_sub_detail(event_type: str, event: dict) -> dict | None:
             "output": str(event.get("output", ""))[:500],
             "duration_ms": event.get("duration_ms"),
         }
+    if "error" in event_type:
+        return {**base, "message": event.get("message")}
+    if "budget_status" in event_type:
+        return {
+            **base,
+            "total_used": event.get("total_used"),
+            "budget": event.get("budget"),
+            "remaining": event.get("remaining"),
+            "round": event.get("round"),
+        }
+    if "slow_think" in event_type:
+        return {**base, "message": event.get("message") or event.get("content")}
+    if "context_trim" in event_type:
+        return {**base, "step": event.get("step")}
+    if "interrupted" in event_type:
+        return {**base, "message": event.get("message")}
     if "llm_request" in event_type:
         return {**base, "step": event.get("step"), "messages": event.get("messages")}
     if "llm_response" in event_type:

@@ -172,6 +172,8 @@
 .obs-sub-card.depth-4 { margin-left: 120px; }
 .obs-sub-delegate { border-left: 3px solid #d97706; background: #fffbeb; }
 .obs-sub-defined { border-left: 3px solid #4f46e5; background: #eef2ff; }
+.obs-sub-member { border-left: 3px solid #db2777; background: #fdf2f8; }
+.obs-sub-error { border-color: #fecaca; box-shadow: inset 0 0 0 1px #fee2e2; }
 .obs-sub-header {
   display: flex; align-items: center; gap: 8px;
   padding: 8px 12px; cursor: pointer; user-select: none;
@@ -192,6 +194,30 @@
 }
 .obs-sub-id { font-family: "SF Mono", "Fira Code", monospace; }
 .obs-sub-count { margin-left: auto; }
+.obs-sub-round {
+  font-size: 11px; color: #9d174d; background: #fce7f3;
+  padding: 1px 6px; border-radius: 3px; flex-shrink: 0;
+}
+.obs-sub-status {
+  font-size: 11px; padding: 1px 6px; border-radius: 3px; flex-shrink: 0;
+}
+.obs-sub-status-ok  { color: #15803d; background: #dcfce7; }
+.obs-sub-status-err { color: #b91c1c; background: #fee2e2; }
+.obs-sub-status-run { color: #b45309; background: #fef3c7; }
+.obs-sub-duration { font-size: 11px; color: #f59e0b; flex-shrink: 0; }
+.obs-sub-budget { font-size: 11px; color: #666; font-family: "SF Mono", "Fira Code", monospace; flex-shrink: 0; }
+.obs-sub-err-msg { color: #b91c1c; }
+/* 卡片内嵌套卡片：相对父卡片 body 缩进，避免与全局 depth margin 叠加 */
+.obs-sub-body .obs-sub-card { margin: 8px 10px 8px 16px; border-radius: 6px; }
+.obs-sub-body .obs-sub-card.depth-3 { margin-left: 34px; }
+.obs-sub-body .obs-sub-card.depth-4 { margin-left: 52px; }
+.obs-evt-member { background: #fdf2f8; color: #be185d; }
+.obs-step-delegate { background: #fffbeb; }
+.obs-step-delegate .obs-step-detail { color: #92400e; font-weight: 500; }
+.obs-step-error { background: #fef2f2; }
+.obs-step-error .obs-step-detail { color: #b91c1c; }
+.obs-step-error-tag { color: #b91c1c; font-weight: 600; }
+.obs-step-hint { color: #999; font-weight: 400; margin-left: 6px; }
 .obs-sub-preview {
   padding: 0 12px 8px 32px; font-size: 11px; color: #666;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

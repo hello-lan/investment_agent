@@ -175,6 +175,20 @@ body.left-split-resizing {
 .msg-bubble { padding: 10px 14px; border-radius: var(--r-lg); font-size: var(--fs-base); line-height: var(--lh-base); min-width: 0; overflow-wrap: break-word; }
 .msg.user .msg-bubble { background: var(--c-primary); color: #fff; border-bottom-right-radius: 4px; }
 .msg.assistant .msg-bubble { background: var(--c-surface); border: 1px solid var(--c-border-light); border-bottom-left-radius: 4px; color: var(--c-text-1); }
+
+/* ---- 群聊（多 Agent）成员气泡 ---- */
+.msg.member .msg-bubble { border-left: 3px solid var(--member-color, var(--c-primary)); }
+.msg.member .msg-name { color: var(--member-color, var(--c-text-3)); }
+.msg.member .msg-avatar { box-shadow: 0 0 0 2px var(--member-color, transparent); }
+.route-hint { align-self: center; display: inline-flex; align-items: center; gap: 6px; max-width: 90%; padding: 4px 12px; border-radius: var(--r-full); background: var(--c-surface); border: 1px dashed var(--c-border-light); color: var(--c-text-3); font-size: var(--fs-sm); }
+.route-hint .route-host { color: var(--c-text-2); font-weight: 600; }
+.route-hint .route-arrow { color: var(--c-text-4); }
+.route-hint .route-targets { color: var(--c-primary); font-weight: 500; }
+.route-hint .route-round { color: var(--c-text-4); font-variant-numeric: tabular-nums; }
+.round-divider { align-self: center; display: inline-flex; align-items: center; gap: 8px; width: 100%; max-width: 92%; color: var(--c-text-4); font-size: var(--fs-xs); }
+.round-divider::before,
+.round-divider::after { content: ''; flex: 1; height: 1px; background: var(--c-border-light); }
+.round-divider .round-label { white-space: nowrap; letter-spacing: .04em; }
 .msg-actions { display: flex; align-items: center; gap: 4px; }
 .msg.user .msg-actions { justify-content: flex-end; }
 .btn-copy-msg,
@@ -744,10 +758,40 @@ body.tree-path-dragging .file-drawer-overlay {
 .slash-item-empty { cursor: default; color: var(--c-text-4); }
 .slash-item-empty:hover { background: transparent; }
 .slash-item-empty a { color: var(--c-primary); }
+
+/* @ 提及面板：成员组 + 文件组 */
+.slash-menu:has(.at-group-header) { max-height: 340px; }
+.at-group-header {
+  display: flex; align-items: center; justify-content: space-between;
+  position: sticky; top: 0; z-index: 1;
+  padding: 5px 12px 3px; font-size: var(--fs-sm); font-weight: 600;
+  color: var(--c-text-3); background: var(--c-surface);
+  border-bottom: 1px solid var(--c-divider);
+}
+.at-group-count { font-weight: 400; color: var(--c-text-4); }
 .at-item { flex-wrap: wrap; }
+.at-item-agent,
+.at-item-more,
+.at-item-collapse { padding-top: 5px; padding-bottom: 5px; }
+.at-item-avatar {
+  width: 22px; height: 22px; border-radius: 50%; object-fit: cover;
+  flex-shrink: 0; background: var(--c-border-light); align-self: center;
+}
+.at-item-desc {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .at-item-name { max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .at-item-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .at-item-kind { font-size: var(--fs-sm); color: var(--c-text-4); flex-shrink: 0; margin-left: auto; }
+.at-item-more {
+  justify-content: center; color: var(--c-text-3); font-size: var(--fs-sm);
+  border-top: 1px dashed var(--c-divider);
+}
+.at-item-collapse {
+  justify-content: center; color: var(--c-text-4); font-size: var(--fs-sm);
+  border-top: 1px dashed var(--c-divider);
+}
+.route-direct { color: var(--c-primary); }
 
 .input-area textarea {
   flex: 1;
@@ -983,6 +1027,12 @@ body.tree-path-dragging .file-drawer-overlay {
   min-width: 0;
 }
 .files-header .count { font-weight: 400; color: var(--c-text-5); font-size: var(--fs-xs); }
+.files-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
 .files-view-toggle {
   display: inline-flex;
   align-items: center;
@@ -1010,6 +1060,98 @@ body.tree-path-dragging .file-drawer-overlay {
   background: var(--c-surface);
   color: var(--c-primary);
   box-shadow: var(--sh-sm);
+}
+.files-focus-btn {
+  height: 24px;
+  padding: 0 8px 0 6px;
+  border: 1px solid var(--c-divider);
+  border-radius: 999px;
+  background: var(--c-surface);
+  color: var(--c-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--ease), color var(--ease), border-color var(--ease), box-shadow var(--ease);
+}
+.files-focus-btn .files-focus-label {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.files-focus-btn:hover {
+  color: var(--c-text-1);
+  border-color: color-mix(in srgb, var(--c-primary) 35%, var(--c-divider));
+  background: var(--c-primary-lighter);
+}
+.files-focus-btn.active {
+  background: var(--c-primary);
+  border-color: var(--c-primary);
+  color: #fff;
+  box-shadow: var(--sh-sm);
+}
+.files-focus-btn.active:hover {
+  color: #fff;
+  background: var(--c-primary);
+  border-color: var(--c-primary);
+}
+.files-focus-sep {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 4px;
+  color: var(--c-text-5);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  user-select: none;
+}
+.files-focus-sep::before,
+.files-focus-sep::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--c-divider);
+}
+.chat-file-tree .tree-row.tree-focus-row {
+  background: color-mix(in srgb, var(--c-primary) 6%, transparent);
+}
+.chat-file-tree .tree-row.tree-focus-row .name {
+  font-family: var(--ff-mono);
+  font-size: 11px;
+}
+.chat-file-tree .tree-focus-code {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--c-primary-lighter);
+  color: var(--c-primary);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  vertical-align: baseline;
+}
+.chat-file-tree.view-icons .file-icon-item.file-focus-item {
+  outline: 1px solid color-mix(in srgb, var(--c-primary) 35%, transparent);
+}
+.chat-file-tree.view-icons .file-icon-item .file-focus-badge {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--c-primary);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.4;
+  font-family: var(--ff-mono);
+}
+.chat-file-tree.view-icons .file-icon-item {
+  position: relative;
 }
 .files-icon-nav {
   display: flex;

@@ -22,6 +22,14 @@ ROUTING_STRATEGY = (
     "- **SubAgents（用户定义）**：隔离执行者。调用对应工具名，传入自包含的 `task`；"
     "适合多步、易污染主上下文的专项。同一 turn 可发起多个 Subagent，前提是 task 互不依赖；"
     "完成后由你汇总。不要对同一目标重复委派。\n"
+    "- **通用委派 `delegate_task`**：不需要预先定义专用 Subagent。发现「可一句话描述、需要多步工具、"
+    "只需摘要回传」的独立子任务时，用 `delegate_task` 并自行指定 `skills`（只能选当前已启用技能）"
+    "与 `tools`（只能选当前已注册工具），引擎只会放行父 Agent 已授权的子集。\n"
+    "  - `task` 必须自包含：输入路径、要读的分块文件、交付格式。\n"
+    "  - 结果体量大时让子 Agent 落盘：给 `output_path`，或直接依赖缺省 artifact；"
+    "子 Agent 返回里会带 `artifact: <路径>`，需要细节再用 `read_file` 按需回读，"
+    "不要把整篇内容重新要一遍。\n"
+    "  - skill 中互不依赖的自包含分块（例如四个块文件）可分别委派，但收口、评级和最终判断留在主 Agent。\n"
     "当前可用委派入口：{tool_names}。\n"
     "父 Agent 保留全局判断；简单场景直接用 Tools，无需委派。"
 )
@@ -41,6 +49,9 @@ _MOUNTED_SECTION = """
 {entries}
 
 调用时传入 `task`（可选 `expected_output`）；子 Agent 看不到主对话历史，仅返回最终摘要。
+
+`delegate_task` 支持 `skills` / `tools` / `output_path` 动态参数，引擎只放行父 Agent 已授权的子集；
+返回结果可能带一行 `artifact: <path>`，可用 `read_file` 按需回读完整结果。
 
 委派约定：`task` 只写清输入路径、可选输出路径、股票代码/年份；**不要**在 task 里自拟 JSON schema、章节规则或手工扫描步骤（子 Agent 按挂载 skill/脚本执行，自拟格式易导致其空转超预算）。"""
 

@@ -26,6 +26,7 @@ class SessionService:
                        s.input_tokens, s.output_tokens, s.cost_usd,
                        s.cache_read_tokens, s.cache_creation_tokens, s.currency,
                        s.context_mode, s.collaboration_mode, s.created_at,
+                       s.conversation_type, s.group_id,
                        (SELECT SUBSTR(content, 1, 50) FROM messages
                         WHERE session_id = s.id AND role = 'user'
                         ORDER BY created_at LIMIT 1) AS preview
@@ -54,7 +55,8 @@ class SessionService:
                 return None
 
             cursor = await db.execute(
-                "SELECT id, role, content, tool_calls, token_usage, created_at "
+                "SELECT id, role, content, tool_calls, token_usage, "
+                "speaker, speaker_name, created_at "
                 "FROM messages WHERE session_id = ? ORDER BY created_at",
                 (session_id,),
             )
@@ -120,7 +122,8 @@ class SessionService:
         """
         async with get_db() as db:
             cursor = await db.execute(
-                "SELECT id, agent_id, title, context_mode, collaboration_mode "
+                "SELECT id, agent_id, title, context_mode, collaboration_mode, "
+                "conversation_type, group_id "
                 "FROM sessions WHERE id = ?",
                 (source_session_id,),
             )
@@ -139,7 +142,8 @@ class SessionService:
 
             created_at = target["created_at"] or ""
             cursor = await db.execute(
-                "SELECT role, content, tool_calls, token_usage, created_at "
+                "SELECT role, content, tool_calls, token_usage, "
+                "speaker, speaker_name, created_at "
                 "FROM messages WHERE session_id = ? AND created_at <= ? "
                 "ORDER BY created_at",
                 (source_session_id, created_at),
@@ -158,14 +162,17 @@ class SessionService:
                 "(id, agent_id, title, status, current_task_id, "
                 " input_tokens, output_tokens, cost_usd, "
                 " cache_read_tokens, cache_creation_tokens, "
-                " context_mode, collaboration_mode, created_at) "
-                "VALUES (?, ?, ?, 'active', NULL, 0, 0, 0, 0, 0, ?, ?, ?)",
+                " context_mode, collaboration_mode, conversation_type, group_id, "
+                " created_at) "
+                "VALUES (?, ?, ?, 'active', NULL, 0, 0, 0, 0, 0, ?, ?, ?, ?, ?)",
                 (
                     new_session_id,
                     source["agent_id"],
                     title,
                     source["context_mode"] or "chat",
                     source["collaboration_mode"] or "agent",
+                    source["conversation_type"] or "single",
+                    source["group_id"],
                     now,
                 ),
             )
@@ -173,8 +180,9 @@ class SessionService:
             for r in rows:
                 await db.execute(
                     "INSERT INTO messages "
-                    "(id, session_id, role, content, tool_calls, token_usage, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "(id, session_id, role, content, tool_calls, token_usage, "
+                    " speaker, speaker_name, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         str(uuid.uuid4()),
                         new_session_id,
@@ -182,6 +190,8 @@ class SessionService:
                         r["content"],
                         r["tool_calls"],
                         r["token_usage"],
+                        r["speaker"],
+                        r["speaker_name"],
                         r["created_at"],
                     ),
                 )

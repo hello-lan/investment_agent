@@ -34,7 +34,8 @@ _FILE_SCOPE_PROMPT = """
 
 _MAIN_SCOPE_WRITE = """### 可写入范围
 - 仅允许写入 `{data_root}/` 及其子目录
-- 仅提供文件名时，默认写入 `{default_write}/`"""
+- 仅提供文件名时，默认写入 `{default_write}/`
+{output_line}"""
 
 _MAIN_SCOPE_NO_WRITE = """### 写入
 - 未挂载写入或执行工具。不要写文件，不要执行命令。"""
@@ -102,10 +103,33 @@ class FileScopePolicy:
         ]
 
     @classmethod
+    def check_write_path(
+        cls,
+        raw_path: str,
+        *,
+        project_root: str | Path = ROOT_DIR,
+    ) -> Path:
+        """只校验写入路径是否在 data/ 内并返回绝对路径，不创建目录。"""
+        root = Path(project_root).resolve()
+        data_root = root / "data"
+        path = Path(raw_path)
+        if not path.is_absolute():
+            path = root / path
+        resolved = path.resolve()
+        if resolved == data_root or data_root not in resolved.parents:
+            raise ValueError(f"写入路径必须位于 data 目录内: {raw_path}")
+        rel = resolved.relative_to(root).as_posix()
+        if rel in cls._FORBIDDEN_PATHS:
+            raise ValueError(f"禁止访问敏感文件: {rel}")
+        return resolved
+
+    @classmethod
     def for_main_agent(
         cls,
         project_root: str | Path = ROOT_DIR,
         skill_names: list[str] | None = None,
+        output_path: str | None = None,
+        workspace_root: str | Path | None = None,
     ) -> "FileScopePolicy":
         """创建主 Agent 的文件作用域。
 
@@ -126,7 +150,8 @@ class FileScopePolicy:
         return cls(
             project_root=project_root,
             targets=targets,
-            workspace_root="data/tmp/main-agent",
+            workspace_root=workspace_root or "data/tmp/main-agent",
+            output_path=output_path,
             skill_names=names,
         )
 
@@ -170,9 +195,13 @@ class FileScopePolicy:
             suffix = "/" if path.is_dir() else ""
             read_lines.append(f"- `{self._to_rel(path)}{suffix}`")
         if include_write:
+            output_line = ""
+            if self.output_path:
+                output_line = _OUTPUT_LINE.format(path=self._to_rel(self.output_path))
             write_block = _MAIN_SCOPE_WRITE.format(
                 data_root=self._to_rel(self.data_root),
                 default_write=self._to_rel(self.default_write_root),
+                output_line=output_line,
             )
         else:
             write_block = _MAIN_SCOPE_NO_WRITE
