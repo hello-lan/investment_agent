@@ -1224,6 +1224,7 @@ async function loadGroupGrid() {
           <span>成员 ${members.length}</span>
           <span>轮数 ${esc(String(g.max_rounds || 3))}</span>
           <span>每轮 ${esc(String(g.max_members_per_round || 3))} 人</span>
+          <span>阈值 ${esc(Number(g.route_score_threshold ?? 0.6).toFixed(2))}</span>
           ${memberPreview}
         </div>
       </div>
@@ -1252,6 +1253,7 @@ function openGroupModal(item) {
   renderGroupHostModelOptions(item?.host_model_id || '');
   document.getElementById('groupHostPrompt').value = item?.host_prompt || '';
   document.getElementById('groupRoutePrompt').value = item?.route_prompt || '';
+  document.getElementById('groupRouteScoreThreshold').value = item?.route_score_threshold ?? 0.6;
   document.getElementById('groupSummarize').checked = !!item?.summarize;
   document.getElementById('groupMaxRounds').value = item?.max_rounds ?? 3;
   document.getElementById('groupMaxMembersPerRound').value = item?.max_members_per_round ?? 3;
@@ -1303,6 +1305,10 @@ async function saveGroup() {
     host_model_id: document.getElementById('groupHostModel').value || '',
     host_prompt: document.getElementById('groupHostPrompt').value,
     route_prompt: document.getElementById('groupRoutePrompt').value,
+    route_score_threshold: (() => {
+      const v = parseFloat(document.getElementById('groupRouteScoreThreshold').value);
+      return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.6;
+    })(),
     member_agent_ids: members,
     summarize: document.getElementById('groupSummarize').checked,
     max_rounds: parseInt(document.getElementById('groupMaxRounds').value, 10) || 3,

@@ -21,6 +21,7 @@ class GroupEntry(BaseModel):
     max_turns: int = 5
     max_rounds: int = 3
     max_members_per_round: int = 3
+    route_score_threshold: float = 0.6
     show_in_composer: bool = False
     composer_sort: int = 0
 
@@ -44,6 +45,7 @@ async def create_group(body: GroupEntry):
         max_turns=body.max_turns,
         max_rounds=body.max_rounds,
         max_members_per_round=body.max_members_per_round,
+        route_score_threshold=body.route_score_threshold,
         show_in_composer=body.show_in_composer,
         composer_sort=body.composer_sort,
         avatar=body.avatar,
@@ -74,6 +76,7 @@ async def update_group(group_id: str, body: GroupEntry):
         max_turns=body.max_turns,
         max_rounds=body.max_rounds,
         max_members_per_round=body.max_members_per_round,
+        route_score_threshold=body.route_score_threshold,
         show_in_composer=body.show_in_composer,
         composer_sort=body.composer_sort,
         avatar=body.avatar,

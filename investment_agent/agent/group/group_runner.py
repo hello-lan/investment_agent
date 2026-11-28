@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import os
 import shutil
@@ -27,6 +28,7 @@ from typing import Any, AsyncGenerator
 from ...config import ROOT_DIR
 from ..constants import EventType
 from ..core.provider import ModelProvider
+from ..paths import safe_dirname
 from ..runner import AgentRunner
 from .host_engine import HostRouter
 from .member_engine import build_member_engine
@@ -57,6 +59,7 @@ _FINAL_RESERVE_TOKENS = 8_000      # 收尾总结预留额度
 _DEFAULT_GROUP_TOKEN_BUDGET = 200_000
 _DEFAULT_MAX_ROUNDS = 3
 _DEFAULT_MAX_MEMBERS_PER_ROUND = 3
+_MIN_MEMBER_TOKEN_BUDGET = 50_000  # 成员单轮最低预算，避免被平均后过小
 
 
 def _resolve_group_token_budget() -> int:
@@ -110,6 +113,9 @@ class GroupEngine:
         self.summarize = bool(self.group.get("summarize"))
         self.temperature = 0.3
         self.token_budget = _resolve_group_token_budget()
+        self.route_score_threshold = HostRouter._clamp_threshold(
+            self.group.get("route_score_threshold")
+        )
 
         self.timeline: list[dict] = []
         self._interrupt = asyncio.Event()
@@ -137,6 +143,7 @@ class GroupEngine:
             route_prompt=self.group.get("route_prompt") or "",
             max_rounds=self.max_rounds,
             max_members_per_round=self.max_members_per_round,
+            route_score_threshold=self.route_score_threshold,
         )
 
     # ── 生命周期 ─────────────────────────────────────────────────
@@ -188,6 +195,10 @@ class GroupEngine:
                 if plan.finish or not plan.handoffs:
                     final_text = plan.reply or plan.text
                     stop_reason = "finish"
+                    if not plan.reply and plan.low_score_only:
+                        # 模型本想派发但全员分数不达标：忽略 preamble 文本，让主持人自己回答
+                        final_text = await self._answer_directly(round_no)
+                        stop_reason = "below_threshold"
                     break
 
                 handoffs = plan.handoffs[: self.max_members_per_round]
@@ -201,9 +212,22 @@ class GroupEngine:
                     "round": round_no,
                     "speaker": HOST_SPEAKER,
                     "speaker_name": self.host_name,
+                    "threshold": self.route_score_threshold,
                     "members": [
-                        {"id": h["member"], "name": h.get("member_name", h["member"])}
+                        {
+                            "id": h["member"],
+                            "name": h.get("member_name", h["member"]),
+                            "score": h.get("score"),
+                        }
                         for h in handoffs
+                    ],
+                    "skipped": [
+                        {
+                            "id": d.get("member"),
+                            "name": d.get("member_name"),
+                            "score": d.get("score"),
+                        }
+                        for d in plan.dropped
                     ],
                     "instructions": [h.get("instruction", "") for h in handoffs],
                 }
@@ -306,7 +330,10 @@ class GroupEngine:
                 "instruction": handoff.get("instruction", ""),
             })
             tasks.append(asyncio.ensure_future(
-                self._member_worker(member, handoff, queue, delegate_id, round_no)
+                self._member_worker(
+                    member, handoff, queue, delegate_id, round_no,
+                    member_count=len(handoffs),
+                )
             ))
 
         if not tasks:
@@ -337,7 +364,7 @@ class GroupEngine:
 
     async def _member_worker(
         self, member: dict, handoff: dict, queue: "asyncio.Queue[dict]",
-        delegate_id: str, round_no: int,
+        delegate_id: str, round_no: int, *, member_count: int = 1,
     ) -> None:
         """单个成员的并行执行单元：所有产出都投递到同一队列。"""
         speaker = member["id"]
@@ -353,6 +380,7 @@ class GroupEngine:
                 delegate_id=delegate_id,
                 round_no=round_no,
                 text_parts=text_parts,
+                member_count=member_count,
             ):
                 event_type = str(event.get("type") or "")
                 if event_type == "sub_error":
@@ -395,6 +423,7 @@ class GroupEngine:
     async def _run_member_turn(
         self, member: dict, handoff: dict, *,
         delegate_id: str, round_no: int, text_parts: list[str],
+        member_count: int = 1,
     ) -> AsyncGenerator[dict, None]:
         """执行单个成员引擎，只产出事件（不落库、不写时间线）。"""
         speaker = member["id"]
@@ -417,7 +446,45 @@ class GroupEngine:
             )
             return
 
-        child_session = f"{self.session_id}::member:{speaker}:{round_no}:{delegate_id}"
+        # 群聊以 group_token_budget 为准：按同轮人数均分剩余额度后下发给成员。
+        # 直接用 agent 级 token_budget 会让「多次检索」的成员在几轮工具调用后就被掐断。
+        member_budget = self._member_token_budget(member_count)
+        if member_budget <= 0:
+            yield {
+                "type": "sub_error",
+                "round": round_no,
+                "speaker": speaker,
+                "speaker_name": speaker_name,
+                "avatar": avatar,
+                "delegate_id": delegate_id,
+                "message": f"群聊 token 预算已耗尽，跳过成员 {speaker_name}",
+            }
+            yield self._member_end_event(
+                speaker, speaker_name, avatar, delegate_id, error=True, round_no=round_no,
+            )
+            return
+        if dataclasses.is_dataclass(config):
+            config = dataclasses.replace(config, token_budget=member_budget)
+        else:  # pragma: no cover - 兼容非 dataclass 实现
+            config.token_budget = member_budget
+
+        used = self.total_input_tokens + self.total_output_tokens
+        yield {
+            "type": EventType.BUDGET_STATUS,
+            "round": round_no,
+            "speaker": speaker,
+            "speaker_name": speaker_name,
+            "avatar": avatar,
+            "delegate_id": delegate_id,
+            "budget": member_budget,
+            "total_used": used,
+            "remaining": max(0, self.token_budget - used),
+        }
+
+        # 目录名不能带 `:`（Windows 非法字符），逻辑 session_id 与磁盘目录解耦
+        child_session = (
+            f"{self.session_id}--member-{speaker}-{round_no}-{delegate_id}"
+        )
         try:
             engine = build_member_engine(config, child_session, self.storage)
         except Exception as exc:  # noqa: BLE001
@@ -667,6 +734,9 @@ class GroupEngine:
     # ── 收尾 ─────────────────────────────────────────────────────
 
     def _should_emit_final(self, stop_reason: str) -> bool:
+        if stop_reason == "below_threshold":
+            # 主持人已在 answer_directly 中给出答复
+            return False
         if not self._spoken_members:
             return False
         if stop_reason in ("max_rounds", "budget"):
@@ -681,6 +751,17 @@ class GroupEngine:
             text, resp = await self._router.summarize(self.timeline, self._spoken_members)
         except Exception:  # noqa: BLE001
             _log.exception("群聊收尾总结失败 session=%s", self.session_id)
+            return ""
+        self._absorb_response(resp)
+        self._llm_calls += 1
+        return text
+
+    async def _answer_directly(self, round_no: int) -> str:
+        """没有任何成员达到匹配阈值时，由主持人自己作答。"""
+        try:
+            text, resp = await self._router.answer_directly(self.timeline, round_no)
+        except Exception:  # noqa: BLE001
+            _log.exception("主持人直接回答失败 session=%s", self.session_id)
             return ""
         self._absorb_response(resp)
         self._llm_calls += 1
@@ -742,6 +823,23 @@ class GroupEngine:
         self.total_cache_creation_tokens += int(
             getattr(engine, "total_cache_creation_tokens", 0) or 0
         )
+
+    def _member_token_budget(self, member_count: int = 1) -> int:
+        """为单个群成员分配本轮 token 预算。
+
+        群聊以 `group_token_budget` 为准：把剩余额度按同轮并行人数均分，
+        并保留最低额度，避免成员在几次检索后就被 token 预算掐断。
+        群定义里可用 `member_token_budget` 显式覆盖单成员上限。
+        """
+        used = self.total_input_tokens + self.total_output_tokens
+        remaining = self.token_budget - used
+        if remaining <= 0:
+            return 0
+        override = _as_positive_int(self.group.get("member_token_budget"), 0)
+        if override > 0:
+            return min(override, remaining)
+        share = remaining // max(1, member_count)
+        return min(remaining, max(_MIN_MEMBER_TOKEN_BUDGET, share))
 
     def _budget_exceeded(self) -> bool:
         return (self.total_input_tokens + self.total_output_tokens) >= self.token_budget
@@ -915,11 +1013,15 @@ class GroupAgentRunner:
 
     @staticmethod
     def _cleanup_dir(base: str, session_id: str) -> None:
-        """清理本会话及成员子会话（session_id::member:*）的临时目录。"""
-        shutil.rmtree(os.path.join(base, session_id), ignore_errors=True)
+        """清理本会话及成员子会话（<session_id>--member-*）的临时目录。"""
+        safe_session = safe_dirname(session_id)
+        shutil.rmtree(os.path.join(base, safe_session), ignore_errors=True)
         try:
             for name in os.listdir(base):
-                if name.startswith(f"{session_id}::"):
+                # 兼容旧版 `session::member:...` 目录（非 Windows 环境可能残留）
+                if name.startswith(f"{safe_session}--member-") or name.startswith(
+                    f"{session_id}::"
+                ):
                     shutil.rmtree(os.path.join(base, name), ignore_errors=True)
         except OSError:
             pass

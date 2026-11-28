@@ -26,8 +26,9 @@ def build_member_engine(
 ) -> "BaseLoopEngine":
     """根据成员 Agent 的运行配置构建一个未注册的执行引擎。
 
-    session_id 使用 `父会话::member:<agent_id>:<turn>` 形式，
+    session_id 使用 `父会话--member-<agent_id>-<round>-<delegate_id>` 形式，
     使每个成员的卸载目录、嵌套 Subagent 目录相互隔离。
+    注意：不要用 `:` 等 Windows 非法字符，成员会话 ID 会被拼进磁盘目录名。
     """
     factory = AgentRunner(storage=storage)
     engine = factory.create_engine_for_config(config, session_id)

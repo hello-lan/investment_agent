@@ -6,7 +6,6 @@ FastAPI 层只需引入此类，注入依赖后调用 start() / setup() / prepar
 from __future__ import annotations
 
 import copy
-import os
 import shutil
 from typing import ClassVar
 
@@ -18,6 +17,7 @@ from .context.manager import ContextManager, ContextResult
 from .context.runtime_compressor import CompressRuntimeCompressor, NoOpRuntimeCompressor
 from .core.base_loop import BaseLoopEngine
 from .core.loop_factory import create_loop_engine
+from .paths import session_offload_dir, subagent_tmp_dir
 from .protocols import ExecutionLoop, LifecycleHooks, Storage
 from .registry_container import AgentRegistry
 from .skills.dependency import expand_with_dependencies
@@ -200,14 +200,8 @@ class AgentRunner:
         engine = self._engines.pop(task_id, None)
         # 清理上下文卸载临时文件
         session_id = engine.session_id if engine else task_id
-        shutil.rmtree(
-            os.path.join(ROOT_DIR, "data", ".offload", session_id),
-            ignore_errors=True,
-        )
-        shutil.rmtree(
-            os.path.join(ROOT_DIR, "data", "tmp", "subagents", session_id),
-            ignore_errors=True,
-        )
+        shutil.rmtree(session_offload_dir(ROOT_DIR, session_id), ignore_errors=True)
+        shutil.rmtree(subagent_tmp_dir(ROOT_DIR, session_id), ignore_errors=True)
 
     @classmethod
     def get_engine(cls, task_id: str) -> BaseLoopEngine | None:
@@ -261,7 +255,7 @@ class AgentRunner:
             and config.context_trim_token_threshold > 0
         )
         if needs_compressor:
-            offload_dir = os.path.join(ROOT_DIR, "data", ".offload", session_id)
+            offload_dir = session_offload_dir(ROOT_DIR, session_id)
             offloader = ContextOffloader(
                 offload_dir,
                 threshold=config.offload_threshold,

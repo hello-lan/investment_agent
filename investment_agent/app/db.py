@@ -172,6 +172,7 @@ async def init_db() -> None:
                 max_turns        INTEGER DEFAULT 5,      -- 历史列（已废弃，保留兼容）
                 max_rounds       INTEGER DEFAULT 3,      -- 单次用户输入内最多派发轮数
                 max_members_per_round INTEGER DEFAULT 3, -- 每轮最多指派的成员数
+                route_score_threshold REAL DEFAULT 0.6,  -- 成员匹配打分阈值（0~1），仅高于此值才派发
                 show_in_composer INTEGER DEFAULT 0,      -- 是否显示在聊天输入框上方快捷栏
                 composer_sort    INTEGER DEFAULT 0,      -- 快捷栏排序，数字小的在前
                 created_at       TEXT,
@@ -719,6 +720,7 @@ async def init_db() -> None:
             ("groups", "avatar", "TEXT"),
             ("groups", "max_rounds", "INTEGER DEFAULT 3"),
             ("groups", "max_members_per_round", "INTEGER DEFAULT 3"),
+            ("groups", "route_score_threshold", "REAL DEFAULT 0.6"),
             ("sessions", "current_task_id", "TEXT"),
             ("sessions", "input_tokens", "INTEGER DEFAULT 0"),
             ("sessions", "output_tokens", "INTEGER DEFAULT 0"),

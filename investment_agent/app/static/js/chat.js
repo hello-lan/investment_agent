@@ -131,15 +131,26 @@ function _appendSpeakerBubble(identity, md, messageId){
 }
 
 function _appendRouteHint(ev){
-  const names = (ev.members || []).map(m => m && m.name ? m.name : '').filter(Boolean);
+  const names = (ev.members || []).map(m => {
+    if (!m || !m.name) return '';
+    const score = (m.score === null || m.score === undefined) ? '' : '(' + Number(m.score).toFixed(2) + ')';
+    return m.name + score;
+  }).filter(Boolean);
   if (!names.length) return;
   const roundTag = ev.round ? '<span class="route-round">第 ' + escapeHtml(String(ev.round)) + ' 轮</span>' : '';
+  const skipped = (ev.skipped || [])
+    .filter(s => s && s.name)
+    .map(s => s.name + '(' + Number(s.score || 0).toFixed(2) + ')');
+  const skipTag = skipped.length
+    ? '<span class="route-round" title="低于匹配阈值，未派发">跳过 ' + escapeHtml(skipped.join('、')) + '</span>'
+    : '';
   _append(
     '<div class="route-hint">' +
       '<span class="route-host">' + escapeHtml(ev.speaker_name || '主持人') + '</span>' +
       '<span class="route-arrow">→</span>' +
       '<span class="route-targets">@' + escapeHtml(names.join('、')) + '</span>' +
       roundTag +
+      skipTag +
     '</div>'
   );
 }

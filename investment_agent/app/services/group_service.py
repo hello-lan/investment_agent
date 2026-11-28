@@ -90,6 +90,22 @@ def _positive_int(value, default: int) -> int:
     return parsed if parsed > 0 else default
 
 
+_DEFAULT_ROUTE_SCORE_THRESHOLD = 0.6
+
+
+def _clamp_threshold(value, default: float = _DEFAULT_ROUTE_SCORE_THRESHOLD) -> float:
+    """把路由匹配阈值规范到 [0, 1]，非法值回落到默认值。"""
+    if value is None or value == "":
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    if parsed != parsed:  # NaN
+        return default
+    return min(1.0, max(0.0, parsed))
+
+
 def _row_to_dict(row) -> dict:
     d = dict(row)
     d["member_agent_ids"] = _parse_json_list(d.get("member_agent_ids"))
@@ -112,6 +128,7 @@ def _row_to_dict(row) -> dict:
         d["max_members_per_round"] = int(d.get("max_members_per_round") or 3)
     except (TypeError, ValueError):
         d["max_members_per_round"] = 3
+    d["route_score_threshold"] = _clamp_threshold(d.get("route_score_threshold"))
     try:
         d["max_turns"] = int(d.get("max_turns") or 5)
     except (TypeError, ValueError):
@@ -153,6 +170,7 @@ class GroupService:
         max_turns: int = 5,
         max_rounds: int = 3,
         max_members_per_round: int = 3,
+        route_score_threshold: float = _DEFAULT_ROUTE_SCORE_THRESHOLD,
         show_in_composer: bool = False,
         composer_sort: int = 0,
         avatar: str = "",
@@ -164,9 +182,9 @@ class GroupService:
             await db.execute(
                 "INSERT INTO groups (id, name, description, host_name, host_model_id, "
                 "host_prompt, route_prompt, avatar, member_agent_ids, summarize, max_turns, "
-                "max_rounds, max_members_per_round, "
+                "max_rounds, max_members_per_round, route_score_threshold, "
                 "show_in_composer, composer_sort, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     group_id,
                     name,
@@ -181,6 +199,7 @@ class GroupService:
                     int(max_turns or 5),
                     _positive_int(max_rounds, 3),
                     _positive_int(max_members_per_round, 3),
+                    _clamp_threshold(route_score_threshold),
                     1 if show_in_composer else 0,
                     int(composer_sort or 0),
                     now,
@@ -204,6 +223,7 @@ class GroupService:
         max_turns: int = 5,
         max_rounds: int = 3,
         max_members_per_round: int = 3,
+        route_score_threshold: float = _DEFAULT_ROUTE_SCORE_THRESHOLD,
         show_in_composer: bool = False,
         composer_sort: int = 0,
         avatar: str = "",
@@ -219,7 +239,7 @@ class GroupService:
             await db.execute(
                 "UPDATE groups SET name=?, description=?, host_name=?, host_model_id=?, "
                 "host_prompt=?, route_prompt=?, avatar=?, member_agent_ids=?, summarize=?, "
-                "max_turns=?, max_rounds=?, max_members_per_round=?, "
+                "max_turns=?, max_rounds=?, max_members_per_round=?, route_score_threshold=?, "
                 "show_in_composer=?, composer_sort=?, updated_at=? WHERE id=?",
                 (
                     name,
@@ -234,6 +254,7 @@ class GroupService:
                     int(max_turns or 5),
                     _positive_int(max_rounds, 3),
                     _positive_int(max_members_per_round, 3),
+                    _clamp_threshold(route_score_threshold),
                     1 if show_in_composer else 0,
                     int(composer_sort or 0),
                     now,
