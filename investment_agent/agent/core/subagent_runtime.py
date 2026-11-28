@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -485,6 +486,22 @@ async def run_defined_subagent(
         label = label[:79] + "…"
     prefix = "sub_" * depth
     result_text = ""
+    started_at = time.monotonic()
+    status = "ok"
+    error_message = ""
+
+    def _end_event() -> dict:
+        return {
+            "type": f"{prefix}agent_end",
+            "delegate_id": subagent_id,
+            "depth": depth,
+            "agent_type": _SUBAGENT_TYPE,
+            "label": label,
+            "status": status,
+            "duration_ms": int((time.monotonic() - started_at) * 1000),
+            "error": error_message,
+            "result_preview": result_text.strip()[:200],
+        }
 
     yield {
         "type": f"{prefix}agent_start",
@@ -501,17 +518,23 @@ async def run_defined_subagent(
             if forwarded == EventType.DONE:
                 break
             if forwarded == EventType.ERROR:
+                status = "error"
+                error_message = str(event.get("message", ""))
                 _sync_tokens_from(parent, child)
-                yield {"type": EventType._DELEGATE_ERROR, "message": event.get("message", "")}
+                yield _end_event()
+                yield {"type": EventType._DELEGATE_ERROR, "message": error_message}
                 return
             if forwarded is not None:
                 if forwarded["type"].endswith("text_delta"):
                     result_text += event.get("content", "")
                 yield forwarded
     except Exception as e:
+        status = "error"
+        error_message = str(e)
         _sync_tokens_from(parent, child)
         _log.error("[Subagent:%s] 异常终止: %s", subagent_id, e, exc_info=True)
-        yield {"type": EventType._DELEGATE_ERROR, "message": str(e)}
+        yield _end_event()
+        yield {"type": EventType._DELEGATE_ERROR, "message": error_message}
         return
 
     _sync_tokens_from(parent, child)
@@ -519,6 +542,7 @@ async def run_defined_subagent(
     artifact_rel = _published_artifact(request)
     if artifact_rel and "artifact:" not in result:
         result = f"{result}\n\nartifact: {artifact_rel}"
+    yield _end_event()
     yield {
         "type": EventType._DELEGATE_DONE,
         "result": result,

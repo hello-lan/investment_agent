@@ -36,7 +36,7 @@ TABS = [
     {"label": "工具", "href": "/tools"},
     {"label": "模型", "href": "/model"},
     {"label": "看板", "href": "/dashboard"},
-    {"label": "统计", "href": "/observability"},
+    {"label": "运行观测", "href": "/observability"},
 ]
 
 
@@ -113,7 +113,7 @@ async def dashboard_page(request: Request):
 
 @app.get("/observability")
 async def observability_page(request: Request):
-    return templates.TemplateResponse("observability.html", {"request": request, "tabs": TABS, "active_tab": "统计"})
+    return templates.TemplateResponse("observability.html", {"request": request, "tabs": TABS, "active_tab": "运行观测"})
 
 
 @app.get("/health")

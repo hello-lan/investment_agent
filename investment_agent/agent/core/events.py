@@ -153,6 +153,8 @@ _DETAIL_BUILDERS: dict[str, Callable[[dict], dict]] = {
 def _build_sub_detail(event_type: str, event: dict) -> dict | None:
     """构建子Agent事件（前缀 "sub_"）的 trace_detail。"""
     base: dict = {"delegate_id": event.get("delegate_id")}
+    if event.get("parent_delegate_id"):
+        base["parent_delegate_id"] = event.get("parent_delegate_id")
     if event.get("label"):
         base["label"] = event.get("label")
     base["depth"] = event.get("depth")
@@ -161,6 +163,15 @@ def _build_sub_detail(event_type: str, event: dict) -> dict | None:
         preview = event.get("task_preview")
         if preview:
             base["task_preview"] = str(preview)[:200]
+        return base
+    if "agent_end" in event_type:
+        base["status"] = event.get("status")
+        base["duration_ms"] = event.get("duration_ms")
+        if event.get("error"):
+            base["error"] = str(event.get("error"))[:200]
+        preview = event.get("result_preview")
+        if preview:
+            base["result_preview"] = str(preview)[:200]
         return base
     if "tool_call" in event_type:
         return {**base, "tool": event.get("tool"), "input": event.get("input")}
@@ -173,6 +184,18 @@ def _build_sub_detail(event_type: str, event: dict) -> dict | None:
         }
     if "error" in event_type:
         return {**base, "message": event.get("message")}
+    if "budget_status" in event_type:
+        return {
+            **base,
+            "total_used": event.get("total_used"),
+            "budget": event.get("budget"),
+            "remaining": event.get("remaining"),
+            "round": event.get("round"),
+        }
+    if "slow_think" in event_type:
+        return {**base, "message": event.get("message") or event.get("content")}
+    if "context_trim" in event_type:
+        return {**base, "step": event.get("step")}
     if "interrupted" in event_type:
         return {**base, "message": event.get("message")}
     if "llm_request" in event_type:

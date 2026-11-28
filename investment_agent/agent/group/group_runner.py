@@ -53,6 +53,36 @@ _MEMBER_FORWARD_TYPES = {
     EventType.BUDGET_STATUS,
 }
 
+# 成员内部再委派的子Agent 事件：去掉 sub_ 前缀后属于下列基础类型时放行。
+# 这些事件不上送聊天前端（只写链路日志），用于还原「成员 → 子Agent → 工具」层级。
+_MEMBER_NESTED_FORWARD_BASES = {
+    "agent_start",
+    "agent_end",
+    "tool_call",
+    "tool_result",
+    "budget_status",
+    "slow_think",
+    "error",
+    "interrupted",
+    "context_trim",
+}
+
+
+def _nested_forward_base(event_type: str) -> str:
+    """剥掉所有 sub_ 前缀，得到子Agent事件的基础类型。"""
+    base = event_type or ""
+    while base.startswith("sub_"):
+        base = base[len("sub_"):]
+    return base
+
+
+def _should_forward_member_event(event_type: str) -> bool:
+    """成员事件是否需要在链路日志中透传。"""
+    if event_type in _MEMBER_FORWARD_TYPES:
+        return True
+    return _nested_forward_base(event_type) in _MEMBER_NESTED_FORWARD_BASES
+
+
 _MAX_MEMBER_CONTEXT_CHARS = 60_000
 _MEMBER_HISTORY_LIMIT = 4          # 注入成员自身历史的条数上限
 _REFERENCE_MAX_CHARS = 6_000       # 单条被引用成员输出的字符上限
@@ -591,7 +621,7 @@ class GroupEngine:
                 if etype == EventType.TOOL_CALL:
                     self._tool_calls += 1
 
-                if etype in _MEMBER_FORWARD_TYPES:
+                if _should_forward_member_event(etype):
                     yield self._forward_member_event(
                         event, speaker, speaker_name, avatar, delegate_id, round_no,
                     )
@@ -625,12 +655,28 @@ class GroupEngine:
     ) -> dict:
         out = dict(event)
         etype = str(event.get("type") or "")
-        out["type"] = etype if etype.startswith("sub_") else f"sub_{etype}"
         out["round"] = round_no
         out["speaker"] = speaker
         out["speaker_name"] = speaker_name
         out["avatar"] = avatar
+        if etype.startswith("sub_"):
+            # 成员内部再委派的子Agent：保留自身 delegate_id，挂到成员节点下，
+            # 供链路日志还原「成员 → 子Agent → 工具」层级。
+            out["type"] = etype
+            depth = event.get("depth")
+            try:
+                depth = int(depth) if depth is not None else 1
+            except (TypeError, ValueError):
+                depth = 1
+            out["depth"] = depth + 1
+            out.setdefault("delegate_id", delegate_id)
+            out["parent_delegate_id"] = delegate_id
+            return out
+
+        # 成员自身事件：类型统一加 sub_ 前缀，depth=1 表示第一层委派单元
+        out["type"] = f"sub_{etype}"
         out["delegate_id"] = delegate_id
+        out["depth"] = 1
         return out
 
     async def _commit_round(self, results: list[dict]) -> None:

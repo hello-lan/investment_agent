@@ -160,7 +160,12 @@ class TaskManager:
                 cost_logged = True
 
             # 缓冲渲染事件并广播给订阅者（包括子Agent事件）
-            if event_type in _RENDER_EVENTS or event_type.startswith("sub_"):
+            # 嵌套子Agent 事件（带 parent_delegate_id）只写链路日志，不上送聊天前端，
+            # 避免成员气泡里出现重复的工具步骤。
+            nested_trace_only = bool(event.get("parent_delegate_id"))
+            if not nested_trace_only and (
+                event_type in _RENDER_EVENTS or event_type.startswith("sub_")
+            ):
                 # done 前先落库，把 message_id 带给前端（便于 Fork）
                 if event_type == "done" and not state.assistant_saved:
                     try:

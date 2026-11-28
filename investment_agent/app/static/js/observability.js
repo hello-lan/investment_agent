@@ -95,6 +95,7 @@ function parseDetail(d) {
 function agentTypeBadge(type) {
   if (!type) return '';
   var colors = {
+    member: 'background:#fce7f3;color:#9d174d;',
     delegate: 'background:#fef3c7;color:#92400e;',
     subagent: 'background:#e0e7ff;color:#3730a3;',
     clone: 'background:#fef3c7;color:#92400e;',
@@ -102,7 +103,7 @@ function agentTypeBadge(type) {
     concurrent: 'background:#e0e7ff;color:#3730a3;',
   };
   var style = colors[type] || 'background:#f3f4f6;color:#374151;';
-  var label = { delegate: '委派', subagent: '子Agent', clone: '分身', serial: '串行', concurrent: '并发' };
+  var label = { member: '成员', delegate: '委派', subagent: '子Agent', clone: '分身', serial: '串行', concurrent: '并发' };
   return '<span class="obs-agent-type" style="' + style + '">' + esc(label[type] || type) + '</span>';
 }
 
@@ -113,7 +114,11 @@ var EVT_CATEGORY = {
   text_delta: 'engine', slow_think: 'engine', done: 'engine',
   error: 'engine', interrupted: 'engine',
   llm_request: 'llm', llm_response: 'llm',
-  context_budget: 'system', cache_metrics: 'system'
+  context_budget: 'system', cache_metrics: 'system',
+  budget_status: 'system',
+  round_start: 'member', route: 'member', group_notice: 'member',
+  member_turn_start: 'member', member_turn_end: 'member',
+  host_message: 'member'
 };
 
 function evtCategory(type) {
@@ -686,65 +691,244 @@ function renderTaskAccordion(steps, autoOpen) {
   return html;
 }
 
-function renderTaskSteps(steps) {
+// ── 成员 / 子Agent 分组 ──
+
+function isMemberLifecycle(step) {
+  var et = step && step.event_type;
+  return et === 'member_turn_start' || et === 'member_turn_end';
+}
+
+function isMemberBudgetEvent(step) {
+  return !!step && step.event_type === 'budget_status'
+    && !!stepField(step, 'delegate_id')
+    && stepField(step, 'round') != null;
+}
+
+function isGroupLifecycleEvent(step) {
+  var et = (step && step.event_type) || '';
+  return et === 'member_turn_start' || et === 'member_turn_end'
+    || et.indexOf('budget_status') !== -1
+    || et.indexOf('agent_start') !== -1
+    || et.indexOf('agent_end') !== -1;
+}
+
+function isGroupTracked(step, memberIds) {
+  if (!step) return false;
+  var id = stepField(step, 'delegate_id');
+  if (!id) return false;
+  if (isSubEvent(step) || isMemberLifecycle(step)) return true;
+  return step.event_type === 'budget_status' && !!memberIds[id];
+}
+
+function groupParentId(events) {
+  var list = events || [];
+  for (var i = 0; i < list.length; i++) {
+    var parent = stepField(list[i], 'parent_delegate_id');
+    if (parent) return parent;
+  }
+  return null;
+}
+
+function collectGroupContext(steps) {
+  var memberIds = {};
+  steps.forEach(function(s) {
+    if (s.event_type !== 'member_turn_start') return;
+    var id = stepField(s, 'delegate_id');
+    if (id) memberIds[id] = true;
+  });
+
   var groups = new Map();
   steps.forEach(function(s) {
-    if (!isSubEvent(s)) return;
-    var id = stepField(s, 'delegate_id') || '__unknown_sub__';
+    if (!isGroupTracked(s, memberIds)) return;
+    var id = stepField(s, 'delegate_id');
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id).push(s);
   });
 
-  var placed = {};
-  var html = '';
-  steps.forEach(function(s) {
-    if (s.event_type === 'context_budget') return;
-    if (isSubEvent(s)) {
-      var id = stepField(s, 'delegate_id') || '__unknown_sub__';
-      if (placed[id]) return;
-      placed[id] = true;
-      html += renderSubagentCard(id, groups.get(id));
-      return;
+  var children = new Map();
+  groups.forEach(function(events, id) {
+    var parent = groupParentId(events);
+    if (parent && parent !== id && groups.has(parent)) {
+      if (!children.has(parent)) children.set(parent, []);
+      children.get(parent).push(id);
     }
-    html += buildStepRow(s);
+  });
+  return { groups: groups, memberIds: memberIds, children: children };
+}
+
+function groupTime(events) {
+  var t = '';
+  (events || []).forEach(function(s) {
+    var ct = s.created_at || '';
+    if (!t || String(ct) > String(t)) t = ct;
+  });
+  return t;
+}
+
+function formatDuration(ms) {
+  ms = Number(ms) || 0;
+  if (ms < 1000) return ms + 'ms';
+  if (ms < 60000) return (ms / 1000).toFixed(1) + 's';
+  var m = Math.floor(ms / 60000);
+  var s = Math.round((ms % 60000) / 1000);
+  return m + 'm' + (s ? s + 's' : '');
+}
+
+function summarizeGroup(delegateId, events, ctx, depth) {
+  var isMember = !!ctx.memberIds[delegateId];
+  var startEvent = null, endEvent = null, agentStart = null, agentEnd = null;
+  var budget = null, errorMessage = '';
+
+  (events || []).forEach(function(s) {
+    var et = s.event_type || '';
+    if (et === 'member_turn_start' && !startEvent) startEvent = s;
+    if (et === 'member_turn_end') endEvent = s;
+    if (et.indexOf('agent_start') !== -1 && !agentStart) agentStart = s;
+    if (et.indexOf('agent_end') !== -1) agentEnd = s;
+    if (et.indexOf('budget_status') !== -1 && isMember) {
+      if (!budget || String(s.created_at || '') > String(budget.created_at || '')) budget = s;
+    }
+    if (et.indexOf('error') !== -1 && !errorMessage) {
+      var ed = parseDetail(s.detail);
+      if (ed.message) errorMessage = ed.message;
+    }
+  });
+
+  var anchor = agentStart || startEvent || (events && events[0]) || {};
+  var detail = parseDetail(anchor.detail);
+  var label = isMember
+    ? (stepField(startEvent || {}, 'speaker_name') || '成员')
+    : (stepField(agentStart || {}, 'label') || detail.label || '子Agent');
+  var preview = isMember ? (detail.instruction || '') : (detail.task_preview || '');
+  var agentType = isMember
+    ? 'member'
+    : (stepField(agentStart || {}, 'agent_type') || detail.agent_type || '');
+  var round = stepField(startEvent || {}, 'round');
+  var depthNum = parseInt(stepField(anchor, 'depth'), 10);
+  if (isNaN(depthNum) || depthNum < 1) depthNum = depth || 1;
+
+  var status = 'running';
+  var durationMs = null;
+  if (isMember) {
+    if (endEvent) {
+      status = parseDetail(endEvent.detail).error ? 'error' : 'ok';
+    }
+  } else if (agentEnd) {
+    var ad = parseDetail(agentEnd.detail);
+    status = ad.status === 'error' ? 'error' : 'ok';
+    if (ad.duration_ms != null) durationMs = ad.duration_ms;
+    if (ad.error) errorMessage = ad.error;
+  } else if (errorMessage) {
+    status = 'error';
+  }
+  if (durationMs == null && startEvent && endEvent) {
+    var t0 = Date.parse(startEvent.created_at);
+    var t1 = Date.parse(endEvent.created_at);
+    if (!isNaN(t0) && !isNaN(t1) && t1 >= t0) durationMs = t1 - t0;
+  }
+
+  var budgetText = '';
+  if (budget) {
+    var bd = parseDetail(budget.detail);
+    if (bd.budget != null) {
+      var used = bd.total_used != null ? bd.total_used : 0;
+      budgetText = used > 0
+        ? '🔤 ' + formatNum(used) + ' / ' + formatNum(bd.budget)
+        : '🔤 预算上限 ' + formatNum(bd.budget);
+    }
+  }
+
+  return {
+    isMember: isMember, label: label, preview: preview, agentType: agentType,
+    round: round, depth: depthNum, status: status, durationMs: durationMs,
+    budgetText: budgetText, errorMessage: errorMessage
+  };
+}
+
+function statusChip(status, durationMs) {
+  var html = '';
+  if (status === 'error') html += '<span class="obs-sub-status obs-sub-status-err">失败</span>';
+  else if (status === 'ok') html += '<span class="obs-sub-status obs-sub-status-ok">完成</span>';
+  else html += '<span class="obs-sub-status obs-sub-status-run">进行中</span>';
+  if (durationMs != null) html += '<span class="obs-sub-duration">⏱ ' + formatDuration(durationMs) + '</span>';
+  return html;
+}
+
+function countGroupRows(events) {
+  return (events || []).filter(function(s) { return !isGroupLifecycleEvent(s); }).length;
+}
+
+function renderGroupCard(delegateId, ctx, depth) {
+  var events = ctx.groups.get(delegateId) || [];
+  var info = summarizeGroup(delegateId, events, ctx, depth);
+  var typeClass = info.isMember
+    ? ' obs-sub-member'
+    : (info.agentType === 'subagent' ? ' obs-sub-defined' : ' obs-sub-delegate');
+  var depthNum = info.depth || depth || 1;
+  var depthClass = ' depth-' + Math.min(depthNum, 4);
+
+  var html = '<div class="obs-sub-card open' + typeClass + depthClass
+    + (info.status === 'error' ? ' obs-sub-error' : '')
+    + '" data-delegate="' + esc(delegateId) + '">';
+  html += '<div class="obs-sub-header">';
+  html += '<span class="obs-sub-arrow">▸</span>';
+  html += agentTypeBadge(info.agentType);
+  html += '<span class="obs-sub-label" title="' + esc(info.label) + '">' + esc(info.label) + '</span>';
+  if (info.round != null && info.round !== '') {
+    html += '<span class="obs-sub-round">第 ' + esc(String(info.round)) + ' 轮</span>';
+  }
+  html += statusChip(info.status, info.durationMs);
+  if (info.budgetText) html += '<span class="obs-sub-budget">' + esc(info.budgetText) + '</span>';
+  html += '<span class="obs-sub-id" title="' + esc(delegateId) + '">' + esc(shortDelegateId(delegateId)) + '</span>';
+  html += '<span class="obs-sub-count">' + countGroupRows(events) + ' 个事件</span>';
+  html += '</div>';
+  if (info.errorMessage) {
+    html += '<div class="obs-sub-preview obs-sub-err-msg">⚠ ' + esc(info.errorMessage) + '</div>';
+  } else if (info.preview) {
+    html += '<div class="obs-sub-preview" title="' + esc(info.preview) + '">' + esc(info.preview) + '</div>';
+  }
+  html += '<div class="obs-sub-body">' + renderGroupBody(delegateId, ctx, depthNum) + '</div>';
+  html += '</div>';
+  return html;
+}
+
+function renderGroupBody(delegateId, ctx, depth) {
+  var events = (ctx.groups.get(delegateId) || []).filter(function(s) {
+    return !isGroupLifecycleEvent(s);
+  });
+  var entries = events.map(function(s) {
+    return { t: s.created_at || '', kind: 'row', step: s };
+  });
+  (ctx.children.get(delegateId) || []).forEach(function(childId) {
+    entries.push({ t: groupTime(ctx.groups.get(childId)), kind: 'child', id: childId });
+  });
+  entries.sort(function(a, b) { return String(b.t).localeCompare(String(a.t)); });
+
+  var html = '';
+  entries.forEach(function(entry) {
+    if (entry.kind === 'row') html += buildStepRow(entry.step, true);
+    else html += renderGroupCard(entry.id, ctx, depth + 1);
   });
   return html;
 }
 
-function renderSubagentCard(delegateId, events) {
-  var start = null;
-  var body = [];
-  (events || []).forEach(function(s) {
-    if (s.event_type && s.event_type.indexOf('agent_start') !== -1) {
-      if (!start) start = s;
+function renderTaskSteps(steps) {
+  var ctx = collectGroupContext(steps);
+  var placed = {};
+  var html = '';
+  steps.forEach(function(s) {
+    if (s.event_type === 'context_budget') return;
+    var id = stepField(s, 'delegate_id');
+    if (id && ctx.groups.has(id)) {
+      if (placed[id]) return;
+      var parent = groupParentId(ctx.groups.get(id));
+      if (parent && parent !== id && ctx.groups.has(parent)) return; // 由父卡片内部渲染
+      placed[id] = true;
+      html += renderGroupCard(id, ctx, 1);
       return;
     }
-    body.push(s);
+    html += buildStepRow(s);
   });
-  var meta = start || (events && events[0]) || {};
-  var detail = parseDetail(meta.detail);
-  var label = stepField(meta, 'label') || '子Agent';
-  var agentType = stepField(meta, 'agent_type') || '';
-  var depth = stepField(meta, 'depth');
-  var preview = detail.task_preview || '';
-  var typeClass = agentType === 'subagent' ? ' obs-sub-defined' : ' obs-sub-delegate';
-  var depthNum = parseInt(depth, 10);
-  if (isNaN(depthNum) || depthNum < 1) depthNum = 1;
-  var depthClass = ' depth-' + Math.min(depthNum, 4);
-
-  var html = '<div class="obs-sub-card open' + typeClass + depthClass + '" data-delegate="' + esc(delegateId) + '">';
-  html += '<div class="obs-sub-header">';
-  html += '<span class="obs-sub-arrow">▸</span>';
-  html += agentTypeBadge(agentType);
-  html += '<span class="obs-sub-label" title="' + esc(label) + '">' + esc(label) + '</span>';
-  if (depth != null) html += '<span class="obs-sub-depth">深度 ' + esc(String(depth)) + '</span>';
-  html += '<span class="obs-sub-id" title="' + esc(delegateId) + '">' + esc(shortDelegateId(delegateId)) + '</span>';
-  html += '<span class="obs-sub-count">' + body.length + ' 个事件</span>';
-  html += '</div>';
-  if (preview) html += '<div class="obs-sub-preview">' + esc(preview) + '</div>';
-  html += '<div class="obs-sub-body">';
-  body.forEach(function(s) { html += buildStepRow(s, true); });
-  html += '</div></div>';
   return html;
 }
 
@@ -925,6 +1109,37 @@ function buildStepRow(step, inSubcard) {
     if (!inSubcard && detailObj.agent_type) detailText += ' ' + agentTypeBadge(detailObj.agent_type);
     rowClass += ' obs-expandable';
     expandHtml = buildSubToolExpand(detailObj, 'output');
+  } else if (step.event_type === 'route') {
+    var picked = detailObj.speaker_name || detailObj.speaker || '-';
+    detailText = '主持人路由 → ' + esc(picked);
+    var routedMembers = Array.isArray(detailObj.members) ? detailObj.members : [];
+    if (routedMembers.length) {
+      detailText += '（' + routedMembers.map(function(m) {
+        var score = m.score != null ? ' ' + Number(m.score).toFixed(2) : '';
+        return esc(m.name || m.id) + score;
+      }).join('、') + '）';
+    }
+    var instructions = Array.isArray(detailObj.instructions) ? detailObj.instructions : [];
+    if (instructions.length) {
+      var ins = String(instructions[0] || '');
+      detailText += ' · ' + esc(ins.slice(0, 60)) + (ins.length > 60 ? '…' : '');
+    }
+  } else if (step.event_type === 'round_start') {
+    detailText = '第 ' + (detailObj.round != null ? detailObj.round : '?') + ' 轮开始'
+      + (detailObj.max_rounds != null ? '（上限 ' + detailObj.max_rounds + ' 轮）' : '');
+  } else if (step.event_type === 'group_notice') {
+    detailText = esc(detailObj.message || '');
+  } else if (step.event_type === 'member_turn_start' || step.event_type === 'member_turn_end') {
+    var who = detailObj.speaker_name || detailObj.speaker || '成员';
+    detailText = (step.event_type === 'member_turn_start' ? '成员上场 → ' : '成员结束 ← ') + esc(who);
+    if (detailObj.round != null) detailText += ' · 第 ' + detailObj.round + ' 轮';
+    if (detailObj.error) detailText += ' <span class="obs-step-error-tag">失败</span>';
+  } else if (step.event_type === 'budget_status') {
+    detailText = '预算 ' + formatNum(detailObj.total_used != null ? detailObj.total_used : 0)
+      + ' / ' + formatNum(detailObj.budget);
+    if (detailObj.remaining != null) detailText += ' · 剩余 ' + formatNum(detailObj.remaining);
+  } else if (step.event_type.indexOf('slow_think') !== -1) {
+    detailText = '🤔 ' + esc(String(detailObj.message || detailObj.content || '').slice(0, 120));
   } else if (step.event_type === 'cache_metrics') {
     detailText = 'cache_read: ' + (detailObj.cache_read_tokens || 0) + ' / cache_creation: ' + (detailObj.cache_creation_tokens || 0);
   } else if (step.event_type === 'done' && detailObj.usage) {
@@ -975,6 +1190,26 @@ function buildStepRow(step, inSubcard) {
     expandHtml = buildSubLlmExpand(detailObj, 'response');
   } else {
     detailText = esc(String(step.detail || '').slice(0, 120));
+  }
+
+  // 委派调用：展示任务摘要与目标文件，失败标红
+  var rowTool = detailObj.tool || step.tool;
+  if (rowTool === 'delegate_task') {
+    rowClass += ' obs-step-delegate';
+    if (step.event_type.indexOf('tool_call') !== -1) {
+      var taskText = (detailObj.input && detailObj.input.task)
+        ? String(detailObj.input.task)
+        : String(step.tool_task || '');
+      var firstLine = taskText.split('\n')[0].slice(0, 90);
+      if (firstLine) detailText = '委派子任务 → ' + esc(firstLine) + (taskText.length > 90 ? '…' : '');
+      if (detailObj.input && detailObj.input.output_path) {
+        detailText += ' <span class="obs-step-hint">' + esc(detailObj.input.output_path) + '</span>';
+      }
+    }
+  }
+  if (step.event_type.indexOf('tool_result') !== -1
+      && /^(子任务执行错误:|错误：)/.test(String(detailObj.output || ''))) {
+    rowClass += ' obs-step-error';
   }
 
   var expandIcon = '';
@@ -1238,15 +1473,49 @@ function updateSessionHeader(sessionEl, taskMap) {
   }
 }
 
-function insertSubStep(taskBody, step) {
-  var id = stepField(step, 'delegate_id') || '__unknown_sub__';
-  var card = taskBody.querySelector('.obs-sub-card[data-delegate="' + CSS.escape(id) + '"]');
-  if (!card) {
-    taskBody.insertAdjacentHTML('afterbegin', renderSubagentCard(id, [step]));
+function _findSubCard(taskBody, delegateId) {
+  if (!delegateId) return null;
+  return taskBody.querySelector('.obs-sub-card[data-delegate="' + CSS.escape(delegateId) + '"]');
+}
+
+function _setStatusChip(card, status, durationMs, errorMessage) {
+  var header = card.querySelector(':scope > .obs-sub-header');
+  if (!header) return;
+  var old = header.querySelector('.obs-sub-status');
+  var html = statusChip(status, durationMs);
+  if (old) old.outerHTML = html;
+  else header.insertAdjacentHTML('beforeend', html);
+  if (status === 'error') card.classList.add('obs-sub-error');
+  if (errorMessage) {
+    var prev = card.querySelector(':scope > .obs-sub-preview');
+    var msg = '<div class="obs-sub-preview obs-sub-err-msg">⚠ ' + esc(errorMessage) + '</div>';
+    if (prev) prev.outerHTML = msg;
+    else header.insertAdjacentHTML('afterend', msg);
+  }
+}
+
+function _updateGroupHeader(card, step) {
+  var detail = parseDetail(step.detail);
+  var et = step.event_type || '';
+  if (et.indexOf('budget_status') !== -1) {
+    if (detail.budget == null) return;
+    var used = detail.total_used != null ? detail.total_used : 0;
+    var text = used > 0
+      ? '🔤 ' + formatNum(used) + ' / ' + formatNum(detail.budget)
+      : '🔤 预算上限 ' + formatNum(detail.budget);
+    var budgetEl = card.querySelector('.obs-sub-budget');
+    if (budgetEl) budgetEl.textContent = text;
+    else {
+      var countEl = card.querySelector('.obs-sub-count');
+      if (countEl) countEl.insertAdjacentHTML('beforebegin', '<span class="obs-sub-budget">' + esc(text) + '</span>');
+    }
     return;
   }
-  if (step.event_type && step.event_type.indexOf('agent_start') !== -1) {
-    var detail = parseDetail(step.detail);
+  if (et.indexOf('agent_start') !== -1) {
+    if (detail.label) {
+      var labelEl = card.querySelector('.obs-sub-label');
+      if (labelEl) { labelEl.textContent = detail.label; labelEl.title = detail.label; }
+    }
     if (detail.task_preview && !card.querySelector(':scope > .obs-sub-preview')) {
       var header = card.querySelector(':scope > .obs-sub-header');
       if (header) {
@@ -1255,12 +1524,80 @@ function insertSubStep(taskBody, step) {
     }
     return;
   }
+  if (et === 'member_turn_start') {
+    if (detail.speaker_name) {
+      var memberLabel = card.querySelector('.obs-sub-label');
+      if (memberLabel) { memberLabel.textContent = detail.speaker_name; memberLabel.title = detail.speaker_name; }
+    }
+    if (detail.round != null && !card.querySelector('.obs-sub-round')) {
+      var memberHeader = card.querySelector(':scope > .obs-sub-header');
+      if (memberHeader) {
+        memberHeader.insertAdjacentHTML(
+          'beforeend', '<span class="obs-sub-round">第 ' + esc(String(detail.round)) + ' 轮</span>'
+        );
+      }
+    }
+    if (detail.instruction && !card.querySelector(':scope > .obs-sub-preview')) {
+      var memberHead = card.querySelector(':scope > .obs-sub-header');
+      if (memberHead) {
+        memberHead.insertAdjacentHTML(
+          'afterend', '<div class="obs-sub-preview">' + esc(detail.instruction) + '</div>'
+        );
+      }
+    }
+    return;
+  }
+  if (et === 'member_turn_end') {
+    _setStatusChip(card, detail.error ? 'error' : 'ok', null, '');
+    return;
+  }
+  if (et.indexOf('agent_end') !== -1) {
+    var status = detail.status === 'error' ? 'error' : 'ok';
+    var duration = detail.duration_ms != null ? detail.duration_ms : null;
+    _setStatusChip(card, status, duration, detail.error || '');
+  }
+}
+
+function insertSubStep(taskBody, step) {
+  var id = stepField(step, 'delegate_id');
+  if (!id) return false;
+  var card = _findSubCard(taskBody, id);
+
+  if (!card) {
+    // 非 sub_ 事件（成员轮次 / 成员预算）只有在能确认是成员事件时才建卡，
+    // 否则交回调用方当普通行渲染。
+    if (!isSubEvent(step) && !isMemberLifecycle(step) && !isMemberBudgetEvent(step)) return false;
+    var ctx = {
+      groups: new Map([[id, [step]]]),
+      memberIds: {},
+      children: new Map(),
+    };
+    if (step.event_type === 'member_turn_start' || isMemberBudgetEvent(step)) ctx.memberIds[id] = true;
+    var parentId = stepField(step, 'parent_delegate_id');
+    var parentCard = _findSubCard(taskBody, parentId);
+    var html = renderGroupCard(id, ctx, parentCard ? 2 : 1);
+    if (parentCard) {
+      var parentBody = parentCard.querySelector(':scope > .obs-sub-body');
+      if (parentBody) parentBody.insertAdjacentHTML('afterbegin', html);
+      else taskBody.insertAdjacentHTML('afterbegin', html);
+    } else {
+      taskBody.insertAdjacentHTML('afterbegin', html);
+    }
+    return true;
+  }
+
+  if (isGroupLifecycleEvent(step)) {
+    _updateGroupHeader(card, step);
+    return true;
+  }
+
   var body = card.querySelector(':scope > .obs-sub-body');
   if (body) body.insertAdjacentHTML('afterbegin', buildStepRow(step, true));
   var countEl = card.querySelector('.obs-sub-count');
   if (countEl && body) {
-    countEl.textContent = body.querySelectorAll('.obs-step-row').length + ' 个事件';
+    countEl.textContent = body.querySelectorAll(':scope > .obs-step-row').length + ' 个事件';
   }
+  return true;
 }
 
 function mergeNewTraces(newRows) {
@@ -1296,10 +1633,7 @@ function mergeNewTraces(newRows) {
       steps.forEach(function(s) {
         if (s.event_type === 'context_budget') return;
         if (existingIds[s.id]) return;
-        if (isSubEvent(s)) {
-          insertSubStep(taskBody, s);
-          return;
-        }
+        if (insertSubStep(taskBody, s)) return;
         taskBody.insertAdjacentHTML('afterbegin', buildStepRow(s));
       });
     });
