@@ -89,7 +89,8 @@
     </div>
     <div class="form-row">
       <label>说明 <span class="optional">（可选）</span></label>
-      <input type="text" id="description" placeholder="不填则使用默认说明">
+      <input type="text" id="description" placeholder="如：公司年报、半年报数据查询；未指明标的时不要调用">
+      <div class="hint">会作为工具描述发给模型，也显示在 Agent 配置页的工具列表里。用途、调用条件、返回字段含义（哪段是正文、哪些是元信息）都写这里</div>
     </div>
 
     <div class="form-section">连接</div>
@@ -127,5 +128,5 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script src="/static/js/tools.js?v=5"></script>
+<script src="/static/js/tools.js?v=8"></script>
 {% endblock %}
