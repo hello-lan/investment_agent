@@ -304,7 +304,7 @@ run_python_script(
 
 顶层至少：`report_file`、`company`、`ticker`、`year`、`index_version`、`chapters`
 
-每个 chapter 至少：`chapter_id`、`title`、`line_start`、`line_end`、`priority`、`reason`；可选 `children`
+每个 chapter 至少：`chapter_id`、`title`、`line_start`、`line_end`；可选 `children`
 
 脚本行为：顶层优先来自 PDF 书签（MD 目录为回退）；`财务报告` 不保留为父节点，报表条目提升为 `财务报告-xxx`；仅对「公司简介和主要财务指标」「管理层讨论与分析」「财务报告-合并报表附注」展开一层 children；最多两级。行号始终相对 Markdown。
 
@@ -313,7 +313,7 @@ run_python_script(
 脚本补缺闭环已用尽后，**立刻**将该份记为失败，不要进入长程修复：
 
 1. 可选：只读 `references/` 中**一个**相关规则文件（非必须）
-2. 可选：对索引 JSON 或年报 MD 做 **最多 1 次** `search_text`（仅用于写清 `reason`，不得据此手改整份索引）
+2. 可选：对索引 JSON 或年报 MD 做 **最多 1 次** `search_text`（仅用于确认失败原因，不得据此手改整份索引）
 3. 该份输出 `status: failed` + 一句 `reason`（如「利润表/现金流量表标题错位，outline 与 MD fallback 均未能纠正」）
 4. **立即继续下一份**（批量时）；不得为修这一份再开多轮工具。除非用户明确只要这一份，否则禁止在失败票上继续探索
 
@@ -322,7 +322,6 @@ run_python_script(
 ### Canonical rule files
 
 - `references/index-generation-rules.md`
-- `references/section-priority-rules.md`
 - `templates/section-index-template.json`
 - `references/usage-examples.md`
 

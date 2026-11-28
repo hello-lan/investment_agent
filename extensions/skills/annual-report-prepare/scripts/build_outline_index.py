@@ -11,14 +11,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from index_common import (
-    CHAPTER_CHILD_RULES,
     FINANCIAL_REPORT_SPECS,
-    TOP_LEVEL_RULES,
     ChapterNode,
     LocatedNode,
     assign_top_level_line_ends,
     chapter_order_from_prefix,
-    classify_title,
     clean_bookmark_title,
     default_output_path,
     detect_toc,
@@ -153,8 +150,6 @@ def locate_with_page_hint(
     *,
     chapter_id: str,
     aliases: list[str],
-    priority: str,
-    reason: str,
     page_0based: int,
     toc_start: int,
     toc_end: int,
@@ -181,8 +176,6 @@ def locate_with_page_hint(
             lines,
             chapter_id=chapter_id,
             aliases=aliases,
-            priority=priority,
-            reason=reason,
             toc_start=toc_start,
             toc_end=toc_end,
             search_start=local_start,
@@ -196,8 +189,6 @@ def locate_with_page_hint(
         lines,
         chapter_id=chapter_id,
         aliases=aliases,
-        priority=priority,
-        reason=reason,
         toc_start=toc_start,
         toc_end=toc_end,
         search_start=search_start,
@@ -246,8 +237,6 @@ def _children_from_bookmarks(
             lines,
             chapter_id=f"{parent.chapter_id}_item_{child_index:02d}",
             aliases=aliases,
-            priority=parent.priority,
-            reason=f"{strip_heading_prefix(parent.title)}章节内小节，便于定向回查",
             page_0based=bookmark.page,
             toc_start=toc_start,
             toc_end=toc_end,
@@ -259,20 +248,12 @@ def _children_from_bookmarks(
             continue
         if found.line_start < parent.line_start or found.line_start > parent.line_end:
             continue
-        priority, reason = classify_title(
-            found.title,
-            CHAPTER_CHILD_RULES,
-            parent.priority,
-            f"{strip_heading_prefix(parent.title)}章节内小节，便于定向回查",
-        )
         children.append(
             ChapterNode(
                 chapter_id=f"{parent.chapter_id}_item_{child_index:02d}",
                 title=found.title,
                 line_start=found.line_start,
                 line_end=0,
-                priority=priority,
-                reason=reason,
             )
         )
         child_index += 1
@@ -318,18 +299,10 @@ def build_index(pdf_path: Path, md_path: Path) -> tuple[dict, dict]:
 
         chapter_id = _chapter_id_for_top_level(node.title, fallback_order)
         fallback_order += 1
-        priority, reason = classify_title(
-            strip_heading_prefix(node.title),
-            TOP_LEVEL_RULES,
-            "P2",
-            "用于按目录章节定向回查",
-        )
         found = locate_with_page_hint(
             lines,
             chapter_id=chapter_id,
             aliases=_aliases_for_title(node.title),
-            priority=priority,
-            reason=reason,
             page_0based=node.page,
             toc_start=toc_start,
             toc_end=toc_end,
@@ -361,8 +334,6 @@ def build_index(pdf_path: Path, md_path: Path) -> tuple[dict, dict]:
             lines,
             chapter_id=spec["chapter_id"],
             aliases=list(spec["aliases"]) + _aliases_for_title(node.title),
-            priority=spec["priority"],
-            reason=spec["reason"],
             page_0based=node.page,
             toc_start=toc_start,
             toc_end=toc_end,
@@ -389,8 +360,6 @@ def build_index(pdf_path: Path, md_path: Path) -> tuple[dict, dict]:
             lines,
             chapter_id="financial_report_root",
             aliases=["财务报告", "财务会计报告", "第十二节 财务报告", "第十节 财务报告"],
-            priority="P0",
-            reason="财务报告总入口",
             page_0based=finance_root_page,
             toc_start=toc_start,
             toc_end=toc_end,
@@ -406,8 +375,6 @@ def build_index(pdf_path: Path, md_path: Path) -> tuple[dict, dict]:
             lines,
             chapter_id=spec["chapter_id"],
             aliases=spec["aliases"],
-            priority=spec["priority"],
-            reason=spec["reason"],
             toc_start=toc_start,
             toc_end=toc_end,
             search_start=finance_search_start,

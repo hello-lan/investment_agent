@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 
-REQUIRED_FIELDS = ("chapter_id", "title", "line_start", "line_end", "priority", "reason")
+REQUIRED_FIELDS = ("chapter_id", "title", "line_start", "line_end")
 REQUIRED_FINANCIAL_REPORT_CHAPTERS = {
     "financial_report_audit_report",
     "financial_report_consolidated_balance_sheet",
@@ -33,14 +33,6 @@ def validate_node(node: dict, *, parent_id: str | None = None) -> tuple[list[str
         errors.append(f"{node_id}: line_start/line_end must be integers")
     elif line_start > line_end:
         errors.append(f"{node_id}: line_start > line_end")
-
-    priority = node.get("priority")
-    if priority not in {"P0", "P1", "P2"}:
-        warnings.append(f"{node_id}: unexpected priority {priority}")
-
-    reason = str(node.get("reason", "")).strip()
-    if reason in {"", "这是重要章节", "需要阅读"}:
-        warnings.append(f"{node_id}: reason is empty or too generic")
 
     children = node.get("children")
     if children is not None and not isinstance(children, list):

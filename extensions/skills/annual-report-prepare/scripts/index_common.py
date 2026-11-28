@@ -8,107 +8,26 @@ from pathlib import Path
 from typing import Iterable
 
 
-TOP_LEVEL_RULES = [
-    {
-        "keywords": ["管理层讨论与分析"],
-        "priority": "P0",
-        "reason": "经营情况、资产负债变化与管理层叙事的核心入口",
-    },
-    {
-        "keywords": ["财务指标", "主要财务指标", "公司简介"],
-        "priority": "P1",
-        "reason": "用于快速建立公司基础信息和核心财务指标的整体认知",
-    },
-    {
-        "keywords": ["重要事项", "重大事项"],
-        "priority": "P0",
-        "reason": "用于快速排查重大风险、诉讼、担保和异常事项",
-    },
-    {
-        "keywords": ["股份变动及股东情况", "股东情况"],
-        "priority": "P1",
-        "reason": "用于观察股东结构、筹码变化与控制权稳定性",
-    },
-    {
-        "keywords": ["债券相关情况"],
-        "priority": "P1",
-        "reason": "用于确认债券融资、偿债安排与潜在信用压力",
-    },
-    {
-        "keywords": ["优先股相关情况"],
-        "priority": "P2",
-        "reason": "用于确认是否存在优先股相关披露及其影响",
-    },
-    {
-        "keywords": ["环境和社会责任"],
-        "priority": "P2",
-        "reason": "用于后续按需回查 ESG、环保与社会责任披露",
-    },
-    {
-        "keywords": ["公司治理"],
-        "priority": "P2",
-        "reason": "用于后续按需回查治理结构、制度建设与合规披露",
-    },
-    {
-        "keywords": ["重要提示", "目录", "释义"],
-        "priority": "P2",
-        "reason": "用于定位免责声明、目录结构与术语说明",
-    },
-]
-
-CHAPTER_CHILD_RULES = [
-    {
-        "keywords": ["主营业务分析"],
-        "priority": "P0",
-        "reason": "管理层讨论与分析中的核心经营段落",
-    },
-    {
-        "keywords": ["资产及负债状况分析", "资产负债状况分析"],
-        "priority": "P0",
-        "reason": "用于排查应收、存货、在建工程、借款与现金结构变化",
-    },
-    {
-        "keywords": ["投资状况分析"],
-        "priority": "P0",
-        "reason": "用于识别资本开支、并购和金融投资相关风险",
-    },
-    {
-        "keywords": ["未来发展的展望", "未来发展展望"],
-        "priority": "P1",
-        "reason": "用于理解管理层对下一阶段经营与风险的表述",
-    },
-]
-
 FINANCIAL_REPORT_SPECS = [
     {
         "chapter_id": "financial_report_audit_report",
         "aliases": ["审计报告"],
-        "priority": "P0",
-        "reason": "用于确认审计报告类型、覆盖范围和签字信息",
     },
     {
         "chapter_id": "financial_report_consolidated_balance_sheet",
         "aliases": ["合并资产负债表"],
-        "priority": "P0",
-        "reason": "三张主表之一，用于查看资产、负债与资本结构",
     },
     {
         "chapter_id": "financial_report_consolidated_cash_flow_statement",
         "aliases": ["合并现金流量表"],
-        "priority": "P0",
-        "reason": "三张主表之一，用于查看收现质量和资金流向",
     },
     {
         "chapter_id": "financial_report_consolidated_income_statement",
         "aliases": ["合并利润表"],
-        "priority": "P0",
-        "reason": "三张主表之一，用于查看收入、利润与成本变化",
     },
     {
         "chapter_id": "financial_report_accounting_policy",
         "aliases": ["重要会计政策及会计估计", "重要会计政策和会计估计"],
-        "priority": "P0",
-        "reason": "用于确认关键会计政策、估计口径和潜在口径变动",
     },
     {
         "chapter_id": "financial_report_notes",
@@ -120,8 +39,6 @@ FINANCIAL_REPORT_SPECS = [
             "合并报表附注",
             "财务报表主要项目注释",
         ],
-        "priority": "P0",
-        "reason": "用于按附注项目回查主表异常的解释层",
     },
 ]
 
@@ -166,8 +83,6 @@ class ChapterNode:
     title: str
     line_start: int
     line_end: int
-    priority: str
-    reason: str
     children: list["ChapterNode"] = field(default_factory=list)
 
     def to_json(self) -> dict:
@@ -176,8 +91,6 @@ class ChapterNode:
             "title": self.title,
             "line_start": self.line_start,
             "line_end": self.line_end,
-            "priority": self.priority,
-            "reason": self.reason,
         }
         if self.children:
             payload["children"] = [child.to_json() for child in self.children]
@@ -187,8 +100,6 @@ class ChapterNode:
 @dataclass
 class LocatedNode:
     chapter_id: str
-    priority: str
-    reason: str
     line_start: int
     title: str
     matched_alias: str
@@ -202,8 +113,6 @@ class LocatedNode:
             title=self.title,
             line_start=self.line_start,
             line_end=self.line_end,
-            priority=self.priority,
-            reason=self.reason,
             children=self.children,
         )
 
@@ -212,8 +121,6 @@ class LocatedNode:
 class TopLevelSpec:
     chapter_id: str
     aliases: list[str]
-    priority: str
-    reason: str
     toc_title: str
     toc_name: str
     toc_prefix: str
@@ -551,8 +458,6 @@ def locate_node(
     lines: list[str],
     chapter_id: str,
     aliases: list[str],
-    priority: str,
-    reason: str,
     toc_start: int,
     toc_end: int,
     search_start: int = 1,
@@ -582,8 +487,6 @@ def locate_node(
     _, line_start, title, matched_alias = best_match
     return LocatedNode(
         chapter_id=chapter_id,
-        priority=priority,
-        reason=reason,
         line_start=line_start,
         title=title,
         matched_alias=matched_alias,
@@ -630,16 +533,6 @@ def report_file_value(report_path: Path) -> str:
     return str(report_path)
 
 
-def classify_title(
-    title: str, rules: list[dict], default_priority: str, default_reason: str
-) -> tuple[str, str]:
-    normalized_title = normalize(strip_heading_prefix(title))
-    for rule in rules:
-        if any(normalize(keyword) in normalized_title for keyword in rule["keywords"]):
-            return rule["priority"], rule["reason"]
-    return default_priority, default_reason
-
-
 def top_level_aliases(entry: dict) -> list[str]:
     return [
         entry["title"],
@@ -656,14 +549,11 @@ def build_top_level_specs(toc_entries: list[dict]) -> tuple[list[TopLevelSpec], 
         if "财务报告" in entry["title"] or "财务会计报告" in entry["title"]:
             financial_entry = entry
             continue
-        priority, reason = classify_title(entry["name"], TOP_LEVEL_RULES, "P2", "用于按目录章节定向回查")
         order = entry.get("order") or len(specs) + 1
         specs.append(
             TopLevelSpec(
                 chapter_id=f"chapter_{order:02d}",
                 aliases=top_level_aliases(entry),
-                priority=priority,
-                reason=reason,
                 toc_title=entry["title"],
                 toc_name=entry["name"],
                 toc_prefix=entry["prefix"],
@@ -735,20 +625,12 @@ def extract_chapter_children(parent: LocatedNode, lines: list[str]) -> list[Chap
         line_start, title, consumed_lines = parsed
         if line_start <= parent.line_start:
             continue
-        priority, reason = classify_title(
-            title,
-            CHAPTER_CHILD_RULES,
-            parent.priority,
-            f"{strip_heading_prefix(parent.title)}章节内小节，便于定向回查",
-        )
         children.append(
             ChapterNode(
                 chapter_id=f"{parent.chapter_id}_item_{child_index:02d}",
                 title=title,
                 line_start=line_start,
                 line_end=0,
-                priority=priority,
-                reason=reason,
             )
         )
         child_index += 1
@@ -796,8 +678,6 @@ def locate_note_children(
                 title=display_title,
                 line_start=index,
                 line_end=0,
-                priority="P0",
-                reason=f"合并报表附注中的一层科目“{normalized_title}”，便于按科目定向回查",
             )
         )
 
@@ -820,8 +700,6 @@ def locate_financial_report_nodes(
         lines,
         chapter_id="financial_report_root",
         aliases=finance_aliases,
-        priority="P0",
-        reason="财务报告总入口，仅用于限定后续关键条目的搜索范围",
         toc_start=toc_start,
         toc_end=toc_end,
     )
@@ -835,8 +713,6 @@ def locate_financial_report_nodes(
             lines,
             chapter_id=spec["chapter_id"],
             aliases=spec["aliases"],
-            priority=spec["priority"],
-            reason=spec["reason"],
             toc_start=toc_start,
             toc_end=toc_end,
             search_start=finance_root.line_start,
@@ -943,6 +819,8 @@ def fix_top_level_ranges(chapters: list[dict], total_lines: int | None = None) -
     cleaned = [ch for ch in chapters if isinstance(ch, dict)]
     cleaned.sort(key=lambda item: int(item.get("line_start") or 0))
     for index, chapter in enumerate(cleaned):
+        chapter.pop("priority", None)
+        chapter.pop("reason", None)
         line_start = int(chapter.get("line_start") or 0)
         if index < len(cleaned) - 1:
             next_start = int(cleaned[index + 1].get("line_start") or line_start)
@@ -960,6 +838,8 @@ def fix_top_level_ranges(chapters: list[dict], total_lines: int | None = None) -
         for child in children:
             if not isinstance(child, dict):
                 continue
+            child.pop("priority", None)
+            child.pop("reason", None)
             child_start = int(child.get("line_start") or 0)
             child_end = int(child.get("line_end") or child_start)
             if child_start < line_start or child_start > parent_end:

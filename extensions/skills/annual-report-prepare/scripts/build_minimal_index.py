@@ -36,8 +36,6 @@ def build_index(report_path: Path) -> tuple[dict, dict]:
             lines,
             chapter_id=spec.chapter_id,
             aliases=spec.aliases,
-            priority=spec.priority,
-            reason=spec.reason,
             toc_start=toc_start,
             toc_end=toc_end,
         )
@@ -95,7 +93,7 @@ def validate_structure(index_data: dict) -> list[str]:
         if not isinstance(chapter, dict):
             errors.append(f"chapter is not an object: {chapter!r}")
             continue
-        for field in ("chapter_id", "title", "line_start", "line_end", "priority", "reason"):
+        for field in ("chapter_id", "title", "line_start", "line_end"):
             if field not in chapter:
                 errors.append(f"missing field {field} in chapter {chapter}")
         chapter_id = chapter.get("chapter_id")
@@ -123,7 +121,7 @@ def validate_structure(index_data: dict) -> list[str]:
             if not isinstance(child, dict):
                 errors.append(f"{chapter_id}: child is not an object: {child!r}")
                 continue
-            for field in ("chapter_id", "title", "line_start", "line_end", "priority", "reason"):
+            for field in ("chapter_id", "title", "line_start", "line_end"):
                 if field not in child:
                     errors.append(f"{chapter_id}: child missing field {field}: {child}")
             child_id = child.get("chapter_id")
