@@ -760,12 +760,6 @@ async function loadAgents(){
     Object.keys(agentMap).forEach(k => { delete agentMap[k]; });
     agents.forEach((a) => { agentMap[a.id] = a; });
     renderComposerAgents();
-    if (!agents.length) return agents;
-    if (!currentAgentId && agents[0]) {
-      selectAgent(agents[0].id, true);
-    } else if (currentAgentId && agentMap[currentAgentId]) {
-      selectAgent(currentAgentId, true);
-    }
     return agents;
   } catch(e) {
     console.error('loadAgents', e);
@@ -878,9 +872,7 @@ function selectAgent(id, silent){
   loadSessions();
 }
 
-function renderComposerAgents(){
-  const el = document.getElementById('composerAgents');
-  if (!el) return;
+function _composerEntries(){
   const entries = [];
   Object.values(agentMap).forEach(a => {
     if (a && a.show_in_composer) {
@@ -910,6 +902,13 @@ function renderComposerAgents(){
     if (a.sort !== b.sort) return a.sort - b.sort;
     return String(a.created_at || '').localeCompare(String(b.created_at || ''));
   });
+  return entries;
+}
+
+function renderComposerAgents(){
+  const el = document.getElementById('composerAgents');
+  if (!el) return;
+  const entries = _composerEntries();
   if (!entries.length) {
     el.hidden = true;
     el.innerHTML = '';
@@ -956,6 +955,31 @@ function _initComposerAgents(){
     }
     selectAgent(id);
   });
+}
+
+// 默认选中输入框上方胶囊中的第一个成员（Agent 或群聊）
+async function _selectFirstComposerEntry(){
+  const entries = _composerEntries();
+  for (const entry of entries) {
+    if (entry.kind === 'group') {
+      exitShareMode();
+      currentAgentId = null;
+      currentModelId = null;
+      const ok = await _initGroupMode(entry.id);
+      if (ok) return true;
+      currentGroupId = null;
+      currentGroup = null;
+      continue;
+    }
+    currentGroupId = null;
+    currentGroup = null;
+    currentAgentId = entry.id;
+    currentModelId = null;
+    renderComposerAgents();
+    _refreshAgentModelUI();
+    return true;
+  }
+  return false;
 }
 
 async function loadGroups(){
@@ -5574,10 +5598,18 @@ window.addEventListener('DOMContentLoaded', () => {
   if (gid) currentGroupId = gid;
   Promise.all([loadAgents(), loadGroups(), loadModels()]).then(async () => {
     if (currentGroupId) {
-      await _initGroupMode(currentGroupId);
-    } else {
-      _refreshAgentModelUI();
+      const ok = await _initGroupMode(currentGroupId);
+      if (!ok) {
+        currentGroupId = null;
+        currentGroup = null;
+      }
     }
+    // 无明确指定（URL 参数缺失或无效）时，默认激活胶囊中第一个成员
+    if (!currentGroupId && (!currentAgentId || !agentMap[currentAgentId])) {
+      currentAgentId = null;
+      await _selectFirstComposerEntry();
+    }
+    if (!currentGroupId) _refreshAgentModelUI();
     if (sid) {
       await loadSession(sid);
     } else {
