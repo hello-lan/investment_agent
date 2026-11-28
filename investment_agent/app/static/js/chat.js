@@ -131,13 +131,19 @@ function _appendSpeakerBubble(identity, md, messageId){
 }
 
 function _appendRouteHint(ev){
+  const direct = !!ev.direct;
   const names = (ev.members || []).map(m => {
     if (!m || !m.name) return '';
-    const score = (m.score === null || m.score === undefined) ? '' : '(' + Number(m.score).toFixed(2) + ')';
+    const score = direct || m.score === null || m.score === undefined
+      ? ''
+      : '(' + Number(m.score).toFixed(2) + ')';
     return m.name + score;
   }).filter(Boolean);
   if (!names.length) return;
   const roundTag = ev.round ? '<span class="route-round">第 ' + escapeHtml(String(ev.round)) + ' 轮</span>' : '';
+  const directTag = direct
+    ? '<span class="route-round route-direct" title="用户在输入框中直接指定，跳过主持人路由">直接指派</span>'
+    : '';
   const skipped = (ev.skipped || [])
     .filter(s => s && s.name)
     .map(s => s.name + '(' + Number(s.score || 0).toFixed(2) + ')');
@@ -149,6 +155,7 @@ function _appendRouteHint(ev){
       '<span class="route-host">' + escapeHtml(ev.speaker_name || '主持人') + '</span>' +
       '<span class="route-arrow">→</span>' +
       '<span class="route-targets">@' + escapeHtml(names.join('、')) + '</span>' +
+      directTag +
       roundTag +
       skipTag +
     '</div>'
@@ -3101,6 +3108,10 @@ function executeSlashCommand(cmd){
 
 function onInputBoxInput(el){
   autoResize(el);
+  // 输入框被清空时，丢弃已记录的 @ 提及（否则会残留到下一次提问）
+  if (!String(el.value || '').trim() && _atSelectedMentions.length) {
+    _atSelectedMentions = [];
+  }
   if (_slashMode === 'agents' || _slashMode === 'models' || _slashMode === 'context') {
     const v = el.value;
     if (!v || v[0] !== '/') {
@@ -3137,13 +3148,18 @@ function _moveSlashSelection(delta){
   });
 }
 
-/* ====== @ 文件路径提及 ====== */
+/* ====== @ 提及（群成员 / 文件） ====== */
 
-const AT_MAX_RESULTS = 30;
+const AT_MAX_RESULTS = 200;      // 单组候选上限，折叠时再按 N 截断
+const AT_GROUP_VISIBLE = 4;      // N：每组 3 条匹配 + 第 4 条「...」
+const AT_EXPANDED_MAX = 100;     // 展开态单组最大行数
 
 let _atOpen = false;
-let _atMatches = [];
-let _atIndex = 0;
+let _atGroups = [];              // [{key:'agents'|'files', label, items:[...]}]
+let _atRows = [];                // 扁平可见行 {kind:'header'|'item'|'more'|'collapse', group, item}
+let _atIndex = 0;                // 指向 _atRows 中可选行（header 跳过）
+let _atExpandedGroup = null;     // null | 'agents' | 'files'
+let _atSelectedMentions = [];    // [{id, name}]：确认成员时写入，用于上报 mention_agent_ids
 let _atToken = null;
 let _atDismissed = false;
 let _atDismissedTokenStart = -1;
@@ -3155,6 +3171,60 @@ function _clearAtDismissed(){
   _atDismissed = false;
   _atDismissedTokenStart = -1;
 }
+
+/* ---- 提及文本解析 ---- */
+
+// @名称 的边界计数：名称右侧不能紧跟字母/数字/汉字，避免「@张三」命中「@张三丰」
+function _countAtMentions(text, name){
+  const needle = '@' + name;
+  let count = 0, idx = text.indexOf(needle);
+  while (idx >= 0){
+    const tail = text.charAt(idx + needle.length);
+    if (!tail || !/[0-9A-Za-z_\u4e00-\u9fff]/.test(tail)) count++;
+    idx = text.indexOf(needle, idx + 1);
+  }
+  return count;
+}
+
+function _atGroupMemberAgents(){
+  if (!currentGroupId || !currentGroup) return [];
+  const out = [];
+  (currentGroup.member_agent_ids || []).forEach(id => {
+    const a = agentMap[id];
+    if (a && a.name) out.push(a);
+  });
+  return out;
+}
+
+function _atResolveMentionIds(text){
+  if (!currentGroupId || !currentGroup) return [];
+  const byName = {};                       // name -> [member...]（含重名）
+  _atGroupMemberAgents().forEach(a => {
+    (byName[a.name] || (byName[a.name] = [])).push(a);
+  });
+  const ids = [];
+  const push = (id) => { if (id && !ids.includes(id)) ids.push(id); };
+
+  for (const name of Object.keys(byName)){
+    const occ = _countAtMentions(text, name);
+    if (!occ) continue;
+    const tracked = _atSelectedMentions
+      .filter(x => x && x.name === name).map(x => x.id);
+    // 先按正文出现次数放入显式选择的成员（区分重名），
+    // 剩余出现次数用群成员顺序补齐，等价于手打 @名称 的兜底
+    tracked.slice(0, occ).forEach(push);
+    let remain = occ - Math.min(occ, tracked.length);
+    for (const m of byName[name]){
+      if (remain <= 0) break;
+      if (ids.includes(m.id)) continue;
+      push(m.id);
+      remain -= 1;
+    }
+  }
+  return ids;
+}
+
+/* ---- 输入框 token 识别 ---- */
 
 function _atQueryFromInput(value, cursorPos){
   if (!value) return null;
@@ -3286,8 +3356,10 @@ function hideAtMenu(opts){
     _clearAtDismissed();
   }
   _atOpen = false;
-  _atMatches = [];
+  _atGroups = [];
+  _atRows = [];
   _atIndex = 0;
+  _atExpandedGroup = null;
   _atToken = null;
   if (_slashOpen) return;
   const menu = document.getElementById('slashMenu');
@@ -3299,54 +3371,186 @@ function _atDisplayPath(entry){
   return entry.type === 'dir' ? p + '/' : p;
 }
 
-function _renderAtMenu(matches, opts){
+/* ---- 分组构建 ---- */
+
+function _atAgentMatches(query){
+  const members = _atGroupMemberAgents();
+  if (!members.length) return [];
+  const q = String(query || '').trim().toLowerCase();
+  const scored = [];
+  members.forEach((agent, index) => {
+    const name = String(agent.name || '');
+    const desc = String(agent.description || '');
+    let score = 0;
+    if (q) {
+      const lname = name.toLowerCase();
+      const ldesc = desc.toLowerCase();
+      if (lname === q) score = 1000;
+      else if (lname.startsWith(q)) score = 800;
+      else if (lname.includes(q)) score = 500;
+      else if (ldesc.includes(q)) score = 200;
+      if (!score) return;
+    }
+    scored.push({ agent, index, score });
+  });
+  if (q) {
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.index - b.index;
+    });
+  }
+  return scored.slice(0, AT_MAX_RESULTS).map(s => ({
+    kind: 'agent',
+    id: s.agent.id,
+    name: s.agent.name,
+    description: s.agent.description || '',
+    avatar: s.agent.avatar || '',
+    agent: s.agent,
+  }));
+}
+
+async function _atBuildGroups(query){
+  const groups = [];
+  const agentItems = _atAgentMatches(query);
+  if (agentItems.length) {
+    groups.push({ key: 'agents', label: '成员', items: agentItems });
+  }
+  let index = null;
+  try {
+    index = await _ensureAtFileIndex();
+  } catch (_) {
+    index = null;
+  }
+  if (index) {
+    const files = _getAtMatches(index, query).map(e => ({
+      kind: 'file',
+      name: e.name,
+      path: e.path,
+      type: e.type,
+    }));
+    if (files.length) {
+      groups.push({ key: 'files', label: '文件', items: files });
+    }
+  }
+  return groups;
+}
+
+function _atBuildRows(){
+  const rows = [];
+  const expanded = _atExpandedGroup;
+  _atGroups.forEach(group => {
+    if (expanded && expanded !== group.key) return;   // 展开态只显示该组
+    const isExpanded = expanded === group.key;
+    rows.push({ kind: 'header', group: group.key, label: group.label, count: group.items.length });
+    if (isExpanded) {
+      group.items.slice(0, AT_EXPANDED_MAX).forEach(item => {
+        rows.push({ kind: 'item', group: group.key, item });
+      });
+      if (group.items.length > 1) rows.push({ kind: 'collapse', group: group.key });
+      return;
+    }
+    const visible = group.items.slice(0, AT_GROUP_VISIBLE - 1);
+    visible.forEach(item => rows.push({ kind: 'item', group: group.key, item }));
+    if (group.items.length > visible.length) {
+      rows.push({ kind: 'more', group: group.key, remaining: group.items.length - visible.length });
+    }
+  });
+  return rows;
+}
+
+function _atSelectableIndexes(){
+  const out = [];
+  _atRows.forEach((row, i) => { if (row.kind !== 'header') out.push(i); });
+  return out;
+}
+
+/* ---- 渲染 ---- */
+
+function _renderAtMenu(opts){
   const menu = document.getElementById('slashMenu');
   if (!menu) return;
-  const hint = '<div class="slash-menu-hint">↑↓选择，Tab/Enter确认，Esc取消</div>';
-  if (opts && opts.loading) {
-    menu.innerHTML = hint + '<div class="slash-item slash-item-empty">加载文件列表…</div>';
+  const options = opts || {};
+  if (options.loading || options.error) {
+    const hint = '<div class="slash-menu-hint">↑↓选择 · Enter 确认 · Esc 取消</div>';
+    const body = options.loading
+      ? '<div class="slash-item slash-item-empty">加载文件列表…</div>'
+      : '<div class="slash-item slash-item-empty">无法加载文件列表</div>';
+    menu.innerHTML = hint + body;
     menu.style.display = '';
     _atOpen = true;
     _slashOpen = false;
     return;
   }
-  if (opts && opts.error) {
-    menu.innerHTML = hint +
-      '<div class="slash-item slash-item-empty">无法加载文件列表</div>';
-    menu.style.display = '';
-    _atOpen = true;
-    _slashOpen = false;
-    return;
-  }
-  if (!matches.length) {
+
+  const rows = _atBuildRows();
+  if (!rows.length) {
     hideAtMenu();
     return;
   }
-
-  if (_atMatches.length !== matches.length ||
-      _atMatches.some((m, i) => m.path !== matches[i].path || m.type !== matches[i].type)) {
-    _atIndex = 0;
-  } else {
-    _atIndex = Math.max(0, Math.min(_atIndex, matches.length - 1));
+  const selectable = [];
+  rows.forEach((row, i) => { if (row.kind !== 'header') selectable.push(i); });
+  if (!selectable.length) {
+    hideAtMenu();
+    return;
   }
-  _atMatches = matches;
+  if (_atIndex < 0 || !selectable.includes(_atIndex)) _atIndex = selectable[0];
+
+  _atRows = rows;
   _atOpen = true;
   _slashOpen = false;
 
-  menu.innerHTML = hint + matches.map((e, i) => {
+  const hintText = _atExpandedGroup
+    ? '↑↓选择 · Enter 确认 · Esc 收起'
+    : '↑↓选择 · Enter 确认 · 选中「…」展开更多';
+  let html = '<div class="slash-menu-hint">' + escapeHtml(hintText) + '</div>';
+
+  rows.forEach((row, i) => {
+    if (row.kind === 'header') {
+      html += '<div class="at-group-header"><span>' + escapeHtml(row.label) +
+        '</span><span class="at-group-count">' + escapeHtml(String(row.count)) + '</span></div>';
+      return;
+    }
+    if (row.kind === 'more') {
+      const active = i === _atIndex ? ' active' : '';
+      html += '<div class="slash-item at-item at-item-more' + active + '" role="option" data-idx="' + i +
+        '" onclick="selectAtRow(' + i + ')">… 还有 ' + escapeHtml(String(row.remaining)) + ' 项</div>';
+      return;
+    }
+    if (row.kind === 'collapse') {
+      html += '<div class="slash-item at-item at-item-collapse" role="option" data-idx="' + i +
+        '" onclick="selectAtRow(' + i + ')">收起（Esc）</div>';
+      return;
+    }
+    const item = row.item;
     const active = i === _atIndex ? ' active' : '';
-    const kind = e.type === 'dir' ? '文件夹' : '文件';
-    const display = _atDisplayPath(e);
-    const base = e.name + (e.type === 'dir' ? '/' : '');
-    const parent = e.path.includes('/')
-      ? 'data/' + e.path.slice(0, e.path.lastIndexOf('/') + 1)
+    if (item.kind === 'agent') {
+      const avatar = _agentAvatarSrc(item.agent);
+      const desc = item.description || '群成员';
+      html += '<div class="slash-item at-item at-item-agent' + active + '" role="option" data-idx="' + i +
+        '" onclick="selectAtRow(' + i + ')">' +
+        '<img class="at-item-avatar" alt="" src="' + escapeHtml(avatar) +
+        '" onerror="this.onerror=null;this.src=\'' + DEFAULT_AGENT_AVATAR + '\'">' +
+        '<span class="slash-item-name at-item-name">@' + escapeHtml(item.name) + '</span>' +
+        '<span class="slash-item-desc at-item-desc" title="' + escapeHtml(desc) + '">' +
+        escapeHtml(desc) + '</span>' +
+        '<span class="at-item-kind">成员</span></div>';
+      return;
+    }
+    const kind = item.type === 'dir' ? '文件夹' : '文件';
+    const display = _atDisplayPath(item);
+    const base = item.name + (item.type === 'dir' ? '/' : '');
+    const parent = item.path.includes('/')
+      ? 'data/' + item.path.slice(0, item.path.lastIndexOf('/') + 1)
       : 'data/';
-    return `<div class="slash-item at-item${active}" role="option" data-idx="${i}"` +
-      ` onclick="selectAtItem(${i})">` +
-      `<span class="slash-item-name at-item-name">${escapeHtml(base)}</span>` +
-      `<span class="slash-item-desc at-item-path" title="${escapeHtml(display)}">${escapeHtml(parent)}</span>` +
-      `<span class="at-item-kind">${kind}</span></div>`;
-  }).join('');
+    html += '<div class="slash-item at-item' + active + '" role="option" data-idx="' + i +
+      '" onclick="selectAtRow(' + i + ')">' +
+      '<span class="slash-item-name at-item-name">' + escapeHtml(base) + '</span>' +
+      '<span class="slash-item-desc at-item-path" title="' + escapeHtml(display) + '">' +
+      escapeHtml(parent) + '</span>' +
+      '<span class="at-item-kind">' + kind + '</span></div>';
+  });
+
+  menu.innerHTML = html;
   menu.style.display = '';
 
   const activeEl = menu.querySelector('.slash-item.active');
@@ -3354,6 +3558,8 @@ function _renderAtMenu(matches, opts){
     activeEl.scrollIntoView({ block: 'nearest' });
   }
 }
+
+/* ---- 更新 / 选择 ---- */
 
 async function updateAtMenu(){
   const input = document.getElementById('inputBox');
@@ -3379,21 +3585,12 @@ async function updateAtMenu(){
   hideSlashMenu();
 
   const seq = ++_atUpdateSeq;
-  if (!_atFileIndex) {
-    _renderAtMenu([], { loading: true });
+  const hasAgents = !!currentGroupId && _atGroupMemberAgents().length > 0;
+  if (!_atFileIndex && !hasAgents) {
+    _renderAtMenu({ loading: true });
   }
 
-  let index;
-  try {
-    index = await _ensureAtFileIndex();
-  } catch (_) {
-    if (seq !== _atUpdateSeq) return;
-    const still = _atQueryFromInput(input.value, input.selectionStart);
-    if (!still || still.start !== token.start) return;
-    _atToken = still;
-    _renderAtMenu([], { error: true });
-    return;
-  }
+  const groups = await _atBuildGroups(token.query);
   if (seq !== _atUpdateSeq) return;
 
   const still = _atQueryFromInput(input.value, input.selectionStart);
@@ -3401,29 +3598,47 @@ async function updateAtMenu(){
   if (_atDismissed && still.start === _atDismissedTokenStart) return;
 
   _atToken = still;
-  const matches = _getAtMatches(index, still.query);
-  if (!matches.length) {
+  _atGroups = groups;
+  if (!groups.length) {
     // 无匹配：隐藏面板，不抑制，方便回退字符后再次出现
     hideAtMenu();
     return;
   }
-  _renderAtMenu(matches);
+  // 展开的组已无匹配 → 自动收起，回到多组折叠态
+  if (_atExpandedGroup && !groups.some(g => g.key === _atExpandedGroup)) {
+    _atExpandedGroup = null;
+  }
+  _renderAtMenu();
 }
 
-function selectAtItem(idx){
-  if (idx < 0 || idx >= _atMatches.length) return;
+function selectAtRow(idx){
+  const row = _atRows[idx];
+  if (!row) return;
+  if (row.kind === 'more') {
+    _atExpandedGroup = row.group;
+    _atIndex = -1;
+    _renderAtMenu();
+    _atFocusInput();
+    return;
+  }
+  if (row.kind === 'collapse') {
+    _atExpandedGroup = null;
+    _atIndex = -1;
+    _renderAtMenu();
+    _atFocusInput();
+    return;
+  }
+  if (row.kind !== 'item') return;
   _atIndex = idx;
   confirmAtItem();
 }
 
-function confirmAtItem(){
+function _atFocusInput(){
   const input = document.getElementById('inputBox');
-  if (!input || !_atMatches.length) return;
-  const entry = _atMatches[_atIndex] || _atMatches[0];
-  const token = _atToken || _atQueryFromInput(input.value, input.selectionStart);
-  if (!token || !entry) return;
+  if (input) input.focus();
+}
 
-  const insert = '`' + _atDisplayPath(entry) + '`';
+function _atInsertText(input, token, insert){
   const before = input.value.slice(0, token.start);
   const after = input.value.slice(token.end);
   input.value = before + insert + after;
@@ -3434,13 +3649,45 @@ function confirmAtItem(){
   input.setSelectionRange(caret, caret);
 }
 
+function confirmAtItem(){
+  const input = document.getElementById('inputBox');
+  if (!input) return;
+  const row = _atRows[_atIndex];
+  if (!row || row.kind !== 'item') return;
+  const item = row.item;
+  const token = _atToken || _atQueryFromInput(input.value, input.selectionStart);
+  if (!token || !item) return;
+
+  if (item.kind === 'agent') {
+    // 成员：插入 @名称 + 空格（空格用于结束 token），id 另行记录
+    const name = String(item.name || '').trim();
+    if (!name) return;
+    if (item.id) {
+      const exists = _atSelectedMentions.some(m => m && m.id === item.id && m.name === name);
+      if (!exists) _atSelectedMentions.push({ id: item.id, name });
+    }
+    _atInsertText(input, token, '@' + name + ' ');
+    return;
+  }
+
+  _atInsertText(input, token, '`' + _atDisplayPath(item) + '`');
+}
+
 function _moveAtSelection(delta){
-  if (!_atOpen || !_atMatches.length) return;
-  _atIndex = (_atIndex + delta + _atMatches.length) % _atMatches.length;
+  if (!_atOpen) return;
+  const selectable = _atSelectableIndexes();
+  if (!selectable.length) return;
+  const pos = selectable.indexOf(_atIndex);
+  const next = pos < 0
+    ? 0
+    : selectable[(pos + delta + selectable.length) % selectable.length];
+  _atIndex = next;
   const menu = document.getElementById('slashMenu');
   if (!menu) return;
-  menu.querySelectorAll('.slash-item').forEach((el, i) => {
-    el.classList.toggle('active', i === _atIndex);
+  const rows = menu.querySelectorAll('.slash-item');
+  rows.forEach(el => {
+    const idx = Number(el.getAttribute('data-idx'));
+    el.classList.toggle('active', idx === _atIndex);
   });
   const activeEl = menu.querySelector('.slash-item.active');
   if (activeEl && typeof activeEl.scrollIntoView === 'function') {
@@ -3475,6 +3722,9 @@ async function sendMessage(){
   hasNewContentSinceScroll = false;
   _updateScrollButton();
 
+  // @ 指定群成员：只在群聊生效，且以正文中仍保留的 @名称 为准
+  const mentionIds = _atResolveMentionIds(text);
+
   const hadFile = !!currentFile;
   const displayText = hadFile
     ? (text || '(无文本问题)') + '\n\n[已上传文件] ' + currentFile.name
@@ -3482,6 +3732,7 @@ async function sendMessage(){
   input.value = ''; autoResize(input);
   hideAtMenu();
   hideSlashMenu();
+  _atSelectedMentions = [];
   const userMsgNode = appendUserMsg(displayText);
   showThinking(); setRunning(true);
 
@@ -3495,6 +3746,7 @@ async function sendMessage(){
     fd.append('context_mode', currentContextMode);
     fd.append('collaboration_mode', currentCollaborationMode);
     fd.append('message', text);
+    if (mentionIds.length) fd.append('mention_agent_ids', JSON.stringify(mentionIds));
     fd.append('file', currentFile);
     const res = await fetch('/api/chat',{ method:'POST', body:fd });
     data = await res.json();
@@ -3503,6 +3755,7 @@ async function sendMessage(){
     if (currentGroupId) payload.group_id = currentGroupId;
     else payload.agent_id = currentAgentId;
     if (currentModelId) payload.model_id = currentModelId;
+    if (mentionIds.length) payload.mention_agent_ids = mentionIds;
     const res = await fetch('/api/chat',{
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify(payload),
@@ -3556,10 +3809,23 @@ function handleKey(e){
   if (_atOpen){
     if (e.key === 'ArrowDown'){ e.preventDefault(); _moveAtSelection(1); return; }
     if (e.key === 'ArrowUp'){ e.preventDefault(); _moveAtSelection(-1); return; }
-    if (e.key === 'Escape'){ e.preventDefault(); hideAtMenu({ dismiss: true }); return; }
+    if (e.key === 'Escape'){
+      e.preventDefault();
+      if (_atExpandedGroup) {
+        // 展开态：先收回多组折叠态，再按一次才关闭面板
+        _atExpandedGroup = null;
+        _atIndex = -1;
+        _renderAtMenu();
+      } else {
+        hideAtMenu({ dismiss: true });
+      }
+      return;
+    }
     if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)){
       e.preventDefault();
-      confirmAtItem();
+      const row = _atRows[_atIndex];
+      if (row && (row.kind === 'more' || row.kind === 'collapse')) selectAtRow(_atIndex);
+      else confirmAtItem();
       return;
     }
     if (e.key === ' ' || e.code === 'Space'){

@@ -20,6 +20,7 @@ import asyncio
 import dataclasses
 import logging
 import os
+import re
 import shutil
 import time
 import uuid
@@ -81,6 +82,70 @@ def _as_positive_int(value: Any, default: int) -> int:
     return parsed if parsed > 0 else default
 
 
+# @名称 右侧必须是边界：不能紧跟字母/数字/下划线/汉字，避免「@张三」命中「@张三丰」
+_MENTION_TAIL_RE = re.compile(r"[0-9A-Za-z_\u4e00-\u9fff]")
+
+
+def _count_at_mentions(text: str, name: str) -> int:
+    """统计正文里未被更长名称吞掉的 @名称 出现次数。"""
+    if not text or not name:
+        return 0
+    needle = "@" + name
+    count = 0
+    idx = text.find(needle)
+    while idx >= 0:
+        tail = text[idx + len(needle):idx + len(needle) + 1]
+        if not tail or not _MENTION_TAIL_RE.match(tail):
+            count += 1
+        idx = text.find(needle, idx + 1)
+    return count
+
+
+def _scan_mentions_in_text(text: str, members: list[dict]) -> list[dict]:
+    """从正文的 @名称 中定位成员：按名称长度降序匹配，避免「张三」抢走「张三丰」。
+
+    只在带显式提及列表且解析为空时作为兜底启用；返回顺序与正文出现顺序一致。
+    """
+    if not text or not members:
+        return []
+    # 长名称优先占位，避免短名称把长名称中的片段吃掉
+    ordered = sorted(
+        members,
+        key=lambda m: len(str(m.get("name") or "").strip()),
+        reverse=True,
+    )
+    claimed: list[tuple[int, dict]] = []
+    taken_spans: list[tuple[int, int]] = []
+
+    def _overlaps(start: int, end: int) -> bool:
+        return any(start < e and s < end for s, e in taken_spans)
+
+    for member in ordered:
+        name = str(member.get("name") or "").strip()
+        if not name:
+            continue
+        needle = "@" + name
+        start = text.find(needle)
+        while start >= 0:
+            end = start + len(needle)
+            tail = text[end:end + 1]
+            if (not tail or not _MENTION_TAIL_RE.match(tail)) and not _overlaps(start, end):
+                claimed.append((start, member))
+                taken_spans.append((start, end))
+            start = text.find(needle, start + 1)
+
+    claimed.sort(key=lambda item: item[0])
+    seen: set[str] = set()
+    out: list[dict] = []
+    for _, member in claimed:
+        member_id = str(member.get("id") or "")
+        if not member_id or member_id in seen:
+            continue
+        seen.add(member_id)
+        out.append(member)
+    return out
+
+
 class GroupEngine:
     """群聊执行引擎：对外表现与 BaseLoopEngine 一致（run / interrupt / token 统计）。"""
 
@@ -94,6 +159,7 @@ class GroupEngine:
         members: list[dict],
         storage,
         host_model_name: str = "",
+        direct_mentions: list[str] | None = None,
     ):
         self.task_id = task_id
         self.session_id = session_id
@@ -119,6 +185,9 @@ class GroupEngine:
 
         self.timeline: list[dict] = []
         self._interrupt = asyncio.Event()
+
+        # @ 指定的成员：构造时固定（TaskManager 后续调用 run() 不再传参）
+        self._direct_members: list[dict] = self._resolve_direct_members(direct_mentions)
 
         # token 统计（TaskManager 读取这些字段）
         self.total_input_tokens = 0
@@ -161,7 +230,14 @@ class GroupEngine:
         self._started_at = time.monotonic()
         self.timeline = list(messages or [])
 
-        if not self.provider:
+        # @ 指定成员：显式列表优先，为空时对用户原文做 @名称 兜底扫描
+        direct_members = list(self._direct_members)
+        if not direct_members:
+            direct_members = _scan_mentions_in_text(
+                self._current_user_question(), self.members
+            )
+
+        if not self.provider and not direct_members:
             yield {"type": EventType.ERROR, "message": "群聊主持人未配置可用模型"}
             return
 
@@ -180,32 +256,40 @@ class GroupEngine:
                 self._rounds_used += 1
                 round_no = self._rounds_used
 
-                plan = await self._router.plan(
-                    self.timeline,
-                    round_no=round_no,
-                    prev_outputs=self._last_round_outputs,
-                )
-                self._absorb_response(plan.response)
-                self._llm_calls += 1
+                direct = bool(direct_members)
+                if direct:
+                    # 用户 @ 指定了成员：跳过主持人 LLM 路由，直接派发
+                    handoffs = self._build_direct_handoffs(direct_members)
+                    dropped: list[dict] = []
+                    direct_members = []
+                else:
+                    plan = await self._router.plan(
+                        self.timeline,
+                        round_no=round_no,
+                        prev_outputs=self._last_round_outputs,
+                    )
+                    self._absorb_response(plan.response)
+                    self._llm_calls += 1
 
-                if self.interrupted:
-                    yield self._interrupted_event()
-                    return
+                    if self.interrupted:
+                        yield self._interrupted_event()
+                        return
 
-                if plan.finish or not plan.handoffs:
-                    stop_reason = "finish"
-                    # 关闭「最终答复」时丢弃主持人自己写的收尾内容，只保留成员发言；
-                    # 但本轮没有任何成员开口时仍需兜底，否则用户会拿到空回复。
-                    if self.summarize or not self._spoken_members:
-                        final_text = plan.reply or plan.text
-                    if not plan.reply and plan.low_score_only:
-                        # 模型本想派发但全员分数不达标：忽略 preamble 文本，让主持人自己回答
-                        stop_reason = "below_threshold"
+                    if plan.finish or not plan.handoffs:
+                        stop_reason = "finish"
+                        # 关闭「最终答复」时丢弃主持人自己写的收尾内容，只保留成员发言；
+                        # 但本轮没有任何成员开口时仍需兜底，否则用户会拿到空回复。
                         if self.summarize or not self._spoken_members:
-                            final_text = await self._answer_directly(round_no)
-                    break
+                            final_text = plan.reply or plan.text
+                        if not plan.reply and plan.low_score_only:
+                            # 模型本想派发但全员分数不达标：忽略 preamble 文本，让主持人自己回答
+                            stop_reason = "below_threshold"
+                            if self.summarize or not self._spoken_members:
+                                final_text = await self._answer_directly(round_no)
+                        break
+                    handoffs = plan.handoffs[: self.max_members_per_round]
+                    dropped = plan.dropped
 
-                handoffs = plan.handoffs[: self.max_members_per_round]
                 yield {
                     "type": EventType.ROUND_START,
                     "round": round_no,
@@ -216,12 +300,13 @@ class GroupEngine:
                     "round": round_no,
                     "speaker": HOST_SPEAKER,
                     "speaker_name": self.host_name,
-                    "threshold": self.route_score_threshold,
+                    "threshold": None if direct else self.route_score_threshold,
+                    "direct": direct,
                     "members": [
                         {
                             "id": h["member"],
                             "name": h.get("member_name", h["member"]),
-                            "score": h.get("score"),
+                            "score": None if direct else h.get("score"),
                         }
                         for h in handoffs
                     ],
@@ -231,7 +316,7 @@ class GroupEngine:
                             "name": d.get("member_name"),
                             "score": d.get("score"),
                         }
-                        for d in plan.dropped
+                        for d in dropped
                     ],
                     "instructions": [h.get("instruction", "") for h in handoffs],
                 }
@@ -261,6 +346,11 @@ class GroupEngine:
                 if self.interrupted:
                     yield self._interrupted_event()
                     return
+
+                if direct:
+                    # @ 直接指派：成员答完即结束，不再进入下一轮
+                    stop_reason = "direct"
+                    break
             else:
                 stop_reason = "max_rounds"
 
@@ -735,6 +825,40 @@ class GroupEngine:
                 return m
         return None
 
+    def _resolve_direct_members(self, keys: list[str] | None) -> list[dict]:
+        """把前端上报的 @ 提及解析成本群成员（id 或名称），保持群内定义顺序。"""
+        wanted: set[str] = set()
+        for raw in keys or []:
+            text = str(raw or "").strip()
+            if text:
+                wanted.add(text)
+        if not wanted:
+            return []
+        out: list[dict] = []
+        for member in self.members:
+            keyset = {str(member.get("id") or ""), str(member.get("name") or "").strip()}
+            if keyset & wanted:
+                out.append(member)
+        return out
+
+    def _build_direct_handoffs(self, members: list[dict]) -> list[dict]:
+        """把 @ 指定的成员直接转成派发计划，结构与 HostRouter.plan 的 handoff 一致。"""
+        instruction = self._current_user_question() or "请回答用户当前的问题。"
+        handoffs: list[dict] = []
+        for member in members[: self.max_members_per_round]:
+            member_id = str(member.get("id") or "")
+            if not member_id:
+                continue
+            handoffs.append({
+                "member": member_id,
+                "member_name": member.get("name") or member_id,
+                "instruction": instruction,
+                "expected_output": "",
+                "include_outputs": [],
+                "score": 1.0,
+            })
+        return handoffs
+
     # ── 收尾 ─────────────────────────────────────────────────────
 
     def _should_emit_final(self, stop_reason: str) -> bool:
@@ -742,6 +866,9 @@ class GroupEngine:
             # 主持人已在 answer_directly 中给出答复
             return False
         if not self._spoken_members:
+            return False
+        # 没有主持人模型时无法生成总结，直接跳过
+        if not self.provider:
             return False
         # 关闭「最终答复」时只保留成员发言，即使因轮次/预算被强制结束也不补总结
         return self.summarize
@@ -941,6 +1068,7 @@ class GroupAgentRunner:
         message: str,
         context_mode: str | None = None,
         collaboration_mode: str | None = "agent",
+        mention_agent_ids: list[str] | None = None,
     ) -> tuple[str, str]:
         await self._storage.create_or_get_session(
             session_id=session_id,
@@ -971,6 +1099,7 @@ class GroupAgentRunner:
             members=self._members,
             storage=self._storage,
             host_model_name=self._host_model_name,
+            direct_mentions=mention_agent_ids,
         )
         self._engines[engine.task_id] = engine
         # 注册到主引擎表：复用 interrupt / get_engine / cleanup 的既有链路

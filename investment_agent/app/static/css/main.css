@@ -758,10 +758,40 @@ body.tree-path-dragging .file-drawer-overlay {
 .slash-item-empty { cursor: default; color: var(--c-text-4); }
 .slash-item-empty:hover { background: transparent; }
 .slash-item-empty a { color: var(--c-primary); }
+
+/* @ 提及面板：成员组 + 文件组 */
+.slash-menu:has(.at-group-header) { max-height: 340px; }
+.at-group-header {
+  display: flex; align-items: center; justify-content: space-between;
+  position: sticky; top: 0; z-index: 1;
+  padding: 5px 12px 3px; font-size: var(--fs-sm); font-weight: 600;
+  color: var(--c-text-3); background: var(--c-surface);
+  border-bottom: 1px solid var(--c-divider);
+}
+.at-group-count { font-weight: 400; color: var(--c-text-4); }
 .at-item { flex-wrap: wrap; }
+.at-item-agent,
+.at-item-more,
+.at-item-collapse { padding-top: 5px; padding-bottom: 5px; }
+.at-item-avatar {
+  width: 22px; height: 22px; border-radius: 50%; object-fit: cover;
+  flex-shrink: 0; background: var(--c-border-light); align-self: center;
+}
+.at-item-desc {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .at-item-name { max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .at-item-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .at-item-kind { font-size: var(--fs-sm); color: var(--c-text-4); flex-shrink: 0; margin-left: auto; }
+.at-item-more {
+  justify-content: center; color: var(--c-text-3); font-size: var(--fs-sm);
+  border-top: 1px dashed var(--c-divider);
+}
+.at-item-collapse {
+  justify-content: center; color: var(--c-text-4); font-size: var(--fs-sm);
+  border-top: 1px dashed var(--c-divider);
+}
+.route-direct { color: var(--c-primary); }
 
 .input-area textarea {
   flex: 1;

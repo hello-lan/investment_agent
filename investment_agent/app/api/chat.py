@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ...agent import AgentRunner
 from ...agent.group import GroupAgentRunner
@@ -45,6 +45,44 @@ def _normalize_collaboration_mode(value: str | None) -> str | None:
     return mode if mode in ("agent", "plan") else None
 
 
+def _normalize_mention_ids(value) -> list[str]:
+    """把前端的 @ 提及值规范成字符串列表：去空白、去空串、按出现顺序去重。"""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        raw = [value]
+    elif isinstance(value, (list, tuple)):
+        raw = list(value)
+    else:
+        return []
+    out: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        text = item.strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def _parse_mention_form_value(value) -> list[str]:
+    """multipart 里的 mention_agent_ids 可能是 JSON 数组字符串，也可能是逗号分隔。"""
+    if value is None:
+        return []
+    text = str(value).strip()
+    if not text:
+        return []
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        parsed = text.split(",")
+    if isinstance(parsed, str):
+        parsed = [parsed]
+    if not isinstance(parsed, list):
+        parsed = text.split(",")
+    return _normalize_mention_ids(parsed)
+
+
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 UPLOADS_DIR = ROOT_DIR / "data" / "uploads"
 
@@ -57,6 +95,7 @@ class ChatRequest(BaseModel):
     model_id: str | None = None
     context_mode: str | None = None
     collaboration_mode: str | None = None
+    mention_agent_ids: list[str] = Field(default_factory=list)
 
 
 class RetryRequest(BaseModel):
@@ -79,11 +118,12 @@ async def _parse_request_payload(
 ) -> tuple[
     str | None, str, str | None, str | None,
     str | None, str | None, str | None, str | None,
+    list[str],
 ]:
     """解析请求体：支持 JSON 和 multipart/form-data（带文件上传）。
 
     返回: session_id, message, agent_id, uploaded_path, model_id,
-          context_mode, collaboration_mode, group_id
+          context_mode, collaboration_mode, group_id, mention_agent_ids
     uploaded_path 为相对项目根的路径（正斜杠），如 data/uploads/xxx.pdf。
     """
     content_type = request.headers.get("content-type", "")
@@ -97,6 +137,7 @@ async def _parse_request_payload(
             _normalize_context_mode(body.context_mode),
             _normalize_collaboration_mode(body.collaboration_mode),
             group_id,
+            _normalize_mention_ids(body.mention_agent_ids),
         )
 
     if "multipart/form-data" in content_type:
@@ -108,13 +149,14 @@ async def _parse_request_payload(
         context_mode = _normalize_context_mode(str(form.get("context_mode") or ""))
         collaboration_mode = _normalize_collaboration_mode(str(form.get("collaboration_mode") or ""))
         group_id = (form.get("group_id") or "").strip() or None
+        mention_agent_ids = _parse_mention_form_value(form.get("mention_agent_ids"))
         upload = form.get("file")
 
         filename_attr = getattr(upload, "filename", None)
         if not upload or not filename_attr:
             return (
                 session_id, message, agent_id, None, model_id,
-                context_mode, collaboration_mode, group_id,
+                context_mode, collaboration_mode, group_id, mention_agent_ids,
             )
 
         filename = normalize_name(str(filename_attr))
@@ -134,7 +176,7 @@ async def _parse_request_payload(
         uploaded_path = f"data/uploads/{saved_name}"
         return (
             session_id, message, agent_id, uploaded_path, model_id,
-            context_mode, collaboration_mode, group_id,
+            context_mode, collaboration_mode, group_id, mention_agent_ids,
         )
 
     raise HTTPException(status_code=415, detail="仅支持 application/json 或 multipart/form-data")
@@ -162,6 +204,31 @@ async def _load_group_members(group: dict, storage: SqliteStorage) -> list[dict]
     return members
 
 
+def _resolve_group_mention_ids(values, members: list[dict]) -> list[str]:
+    """把 @ 提及值（agent_id 或成员名称）解析成本群成员 id 列表。
+
+    非本群成员一律丢弃；顺序按成员在群内的定义顺序，避免前端顺序影响派发顺序。
+    """
+    if not values or not members:
+        return []
+    wanted: set[str] = set()
+    for raw in values:
+        text = str(raw or "").strip()
+        if text:
+            wanted.add(text)
+    if not wanted:
+        return []
+    resolved: list[str] = []
+    for member in members:
+        member_id = str(member.get("id") or "")
+        if not member_id:
+            continue
+        keys = {member_id, str(member.get("name") or "").strip()}
+        if keys & wanted:
+            resolved.append(member_id)
+    return resolved
+
+
 async def _start_group_chat(
     *,
     group_id: str,
@@ -169,6 +236,7 @@ async def _start_group_chat(
     message: str,
     context_mode: str | None,
     uploaded_path: str | None,
+    mention_agent_ids: list[str] | None = None,
 ) -> dict[str, str]:
     """群聊分支：加载群定义与成员，交由 GroupAgentRunner 驱动。"""
     group = await GroupService.get_group(group_id)
@@ -179,6 +247,9 @@ async def _start_group_chat(
     members = await _load_group_members(group, storage)
     if not members:
         raise HTTPException(status_code=400, detail="群聊未配置有效成员")
+
+    # @ 指定成员：只保留本群成员的 id（值可能是 id 或名称），顺序按成员列表
+    direct_member_ids = _resolve_group_mention_ids(mention_agent_ids, members)
 
     try:
         host_provider = await get_provider(group.get("host_model_id") or None)
@@ -195,6 +266,7 @@ async def _start_group_chat(
         session_id=session_id or str(uuid.uuid4()),
         message=message,
         context_mode=context_mode,
+        mention_agent_ids=direct_member_ids,
     )
     config = SimpleNamespace(agent_name=group.get("name") or "群聊", agent_id=None)
     return await _start_background_task(
@@ -230,13 +302,13 @@ async def start_chat(request: Request):
     """发起对话：解析请求，加载配置，创建引擎并在后台启动任务。"""
     (
         session_id, message, agent_id, uploaded_path, model_id,
-        context_mode, collaboration_mode, group_id,
+        context_mode, collaboration_mode, group_id, mention_agent_ids,
     ) = await _parse_request_payload(request)
     final_message = build_user_message(message, uploaded_path)
     if not final_message.strip():
         raise HTTPException(status_code=400, detail="消息和文件不能同时为空")
 
-    # 群聊分支：主持人路由 + 成员串行发言
+    # 群聊分支：主持人路由 + 成员串行发言（@ 指定成员时跳过主持人路由）
     if group_id:
         return await _start_group_chat(
             group_id=group_id,
@@ -244,6 +316,7 @@ async def start_chat(request: Request):
             message=final_message,
             context_mode=context_mode,
             uploaded_path=uploaded_path,
+            mention_agent_ids=mention_agent_ids,
         )
 
     config = await load_agent_run_config(agent_id, model_id=model_id)
