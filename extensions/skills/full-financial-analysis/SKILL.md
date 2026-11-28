@@ -81,10 +81,10 @@ index: data/reports/md/{code}/{stem}.sections.json
 **task 模板**（路径用该年 prepare 交回的 Markdown，不要另写一套文件名）：
 ```
 report_path: data/reports/md/{code}/{stem}.md
-output_path: data/reports/md/{code}/{stem}.analysis.md
+output_path: data/reports/result/{code}/{stem}.analysis.md
 ```
 
-**输出**：`data/reports/md/{code}/{stem}.analysis.md`
+**输出**：`data/reports/result/{code}/{stem}.analysis.md`
 
 ### 降级策略
 
@@ -118,7 +118,7 @@ output_path: data/reports/md/{code}/{stem}.analysis.md
 在步骤 4 **本次目标年份全部完成（或按降级留下可读产物）之后**：
 
 1. 先读取 `references/multi-year-synthesis-contract.md`
-2. 只列出**本次目标年份**的 `*.analysis.md`（不要把范围外旧文件算进来）
+2. 只列出**本次目标年份**的 `*.analysis.md`（在 `data/reports/result/{code}/` 下；不要把范围外旧文件算进来）
 3. **逐份 `read_file` 各年分析报告**（只读 `.analysis.md`，不要通读原始年报）
 4. 按 contract 汇总趋势、规则连续性、画像演变、三大前提与跟踪建议
 5. 写出多年综合报告并校验路径
@@ -126,17 +126,17 @@ output_path: data/reports/md/{code}/{stem}.analysis.md
 ### 输入
 
 ```
-data/reports/md/{code}/{stem}.analysis.md
+data/reports/result/{code}/{stem}.analysis.md
 ```
 （`{stem}` 是该年 prepare 交回的 Markdown 文件名；仅本次多年任务覆盖到、且步骤 4 成功的年份）
 
 ### 输出
 
 ```
-data/reports/md/{code}/{code}_{start_year}-{end_year}_多年综合财务分析.md
+data/reports/result/{code}/{code}_{start_year}-{end_year}_多年综合财务分析.md
 ```
 
-示例：`data/reports/md/300124/300124_2023-2025_多年综合财务分析.md`
+示例：`data/reports/result/300124/300124_2023-2025_多年综合财务分析.md`
 
 ### 汇总要点（细节以 contract 为准）
 
@@ -164,8 +164,8 @@ data/reports/md/{code}/{code}_{start_year}-{end_year}_多年综合财务分析.m
       → pdf/{code}/{stem}.pdf
       → md/{code}/{stem}.md
       → md/{code}/{stem}.sections.json
-        → 步骤4: annual_report_redflag_scanner → 同 stem 的 .analysis.md
-          → 步骤5（仅多年模式）: 读取本次各年 .analysis.md → {code}_{start}-{end}_多年综合财务分析.md
+        → 步骤4: annual_report_redflag_scanner → result/{code}/{stem}.analysis.md
+          → 步骤5（仅多年模式）: 读取本次各年 result/{code}/{stem}.analysis.md → result/{code}/{code}_{start}-{end}_多年综合财务分析.md
 ```
 
 > 索引由 `prepare_financial_reports` 写到 Markdown **同级** `.sections.json`。  
