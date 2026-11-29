@@ -9,7 +9,7 @@ from ...config import ROOT_DIR
 _READ_RESULT_SECTION = """### 读取结果说明
 - `read_file` / `list_files` / `search_text` 会先返回 `[result]` 元信息头，再给出正文
 - 如头部出现 `complete=false` 或 `has_more=true`，表示结果不完整，不能据此声称已覆盖全部内容
-- 继续读取时，优先使用头部提供的 `next_start_line` 或 `next_offset`"""
+- 继续读取时，优先使用头部提供的 `next_start_line`（`read_file`）或 `next_offset`（`list_files`）；`search_text` 命中超限时按提示收窄 `path` 或行区间重搜"""
 
 _DENY_COMMON = """- `investment_agent/` 项目源码
 - `extensions/` 中未启用的技能目录（例外：任何技能 `references/*.md` 规则文件可只读）

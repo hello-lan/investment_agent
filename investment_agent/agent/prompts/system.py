@@ -60,7 +60,7 @@ _MOUNTED_SECTION = """
 
 _MOUNTED_ENTRY = "- **{name}**: "
 
-SKILL_EXCERPT_LIMIT = 4500
+SKILL_EXCERPT_LIMIT = 12000
 
 _SKILL_EXCERPT_RULES = (
     "执行约定：在项目根执行；优先 `run_python_script`，"
@@ -100,14 +100,29 @@ def skill_quick_reference(
     body: str,
     limit: int = SKILL_EXCERPT_LIMIT,
 ) -> str:
-    """注入子 Agent 的技能快速参考。正文超过 limit 时只给摘要并允许失败后再加载。"""
-    excerpt = body[:limit]
-    text = (
-        f"\n\n---\n\n# 技能 {name} 快速参考\n\n{excerpt}\n\n"
-        + _SKILL_EXCERPT_RULES
-    )
-    if len(body) > limit:
-        text += f"> 以上为摘要。仅当脚本失败时再调用 Skill(name=\"{name}\")\n"
+    """注入子 Agent 的技能快速参考。
+
+    正文超过 limit 时只给前缀，并在截断处显式标注省略字数——截断点可能落在
+    句子或列表中间，不标注会让人误以为正文到此结束（守则、输出契约、检查清单
+    往往正好在被截掉的后半段）。
+    """
+    truncated = len(body) > limit
+    excerpt = body[:limit] if truncated else body
+
+    text = f"\n\n---\n\n# 技能 {name} 快速参考\n\n{excerpt}"
+    if truncated:
+        omitted = len(body) - limit
+        text += (
+            f"\n\n> ↑ 正文在此处被截断，其后还有约 {omitted} 字（不是本节结尾），"
+            f"断点通常落在句子或列表中间。\n"
+        )
+    text += "\n\n" + _SKILL_EXCERPT_RULES
+    if truncated:
+        text += (
+            f"> 需要完整守则 / 输出契约 / 检查清单 / 流程细节时，"
+            f"调用 Skill(name=\"{name}\") 获取全文；"
+            f"但不要为看说明而跳过上面已给的脚本模板。\n"
+        )
     else:
         text += f"> 完整说明已注入。不要再调用 Skill(name=\"{name}\")。\n"
     return text

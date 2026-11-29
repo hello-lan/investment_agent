@@ -192,7 +192,7 @@ investment_agent/                 # 仓库根目录
 |-------|------|
 | `a-share-financial-data` | 股票资料、历史/实时行情、指数、利润表、资产负债表、现金流量表、估值与财务指标、同业可比与偏离标注 |
 | `a-share-valuation` | DCF、相对估值、周期股调整，输出前提显式的观察区间 |
-| `annual-report-redflag-scanner` | 年报索引定向排雷：R001–R038、必查覆盖、风险评级与三大前提 |
+| `annual-report-redflag-scanner` | 年报索引定向排雷：38 条规则标识、必查覆盖、风险评级与三大前提 |
 | `annual-report-prepare` | 下载年报/半年报/季报 PDF → 转 Markdown → 生成同级章节索引 |
 | `full-financial-analysis` | 下载 → 转写 → 建索引 → 单年分析；多年需求再汇总 |
 | `demo_echo` / `demo_brief_report` | 调用链与多参数报告的演示技能 |

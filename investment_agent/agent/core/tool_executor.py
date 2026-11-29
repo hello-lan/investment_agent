@@ -33,7 +33,7 @@ class LoopDetector:
         "Skill": ["name"],
         "list_files": ["path", "pattern", "recursive"],
         "read_file": ["path", "start_line"],
-        "search_text": ["query", "path", "pattern"],
+        "search_text": ["query", "path", "start_line", "end_line"],
         "write_file": ["path"],
     }
 
