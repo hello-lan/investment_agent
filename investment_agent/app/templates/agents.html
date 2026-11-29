@@ -420,7 +420,7 @@
             <div class="form-row">
               <label>最大嵌套深度</label>
               <div class="range-row"><input type="range" id="agentMaxSubagentDepth" min="0" max="5" step="1" oninput="document.getElementById('agentMaxSubagentDepthVal').textContent=this.value;updateAgentSubagentDepthUI()"><span class="range-val" id="agentMaxSubagentDepthVal">3</span></div>
-              <div class="hint">用户定义 Subagent 可继续分派的最大层数；用户定义 Subagent 自身不可再委派；0=不允许创建子Agent</div>
+              <div class="hint">用户定义 Subagent 可继续分派的元 Subagent 最大层数；1=子Agent 全是叶子；0=不允许创建子Agent</div>
             </div>
             <div id="agentSubagentActiveFields">
               <div class="form-row">
@@ -510,7 +510,17 @@
           </div>
           <div id="subagentTools" class="skill-list tab-panel active"></div>
           <div id="subagentSkills" class="skill-list tab-panel"></div>
-          <div class="hint">不可再挂载 Subagent。模型留空=继承主 Agent。</div>
+          <div class="hint">仅 `meta` 标记的元 Subagent 可被其他 Subagent 嵌套调用。模型留空=继承主 Agent。</div>
+        </div>
+        <div class="form-row">
+          <label class="toggle-label">
+            <span class="switch-text">元 Subagent（可被其他 Subagent 嵌套委派）</span>
+            <span class="switch-control">
+              <input type="checkbox" id="subagentMeta">
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+          <div class="hint">勾选后，其他 Subagent 可继续把自包含子任务派给我；仍需主 Agent 已挂载本定义。不勾=只能由主 Agent 调用。</div>
         </div>
         <details class="sa-runtime-overrides" style="margin-top:14px;border:1px solid #e3eaf5;border-radius:8px;padding:10px 12px;background:#f8fbff;">
           <summary style="cursor:pointer;font-weight:600;font-size:13px;">运行时覆盖（可选，空=跟随主 Agent）</summary>

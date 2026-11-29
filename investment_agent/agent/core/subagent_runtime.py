@@ -10,9 +10,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
+import re
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +43,14 @@ class DefinedSubagentRequest:
     expected_output: str | None = None
     artifact_path: str | None = None  # 子 Agent 落盘完整结果的路径
     notes: list[str] = field(default_factory=list)  # 授权裁剪 / 路径回退提示
+    chain: tuple[dict, ...] = ()  # 祖先委派链：[{name, task_fp, delegate_id}]
+    task_fp: str = ""
+
+
+def _task_fingerprint(task: str) -> str:
+    """任务文本规范化后的短指纹，用于祖先/兄弟去重。"""
+    norm = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", task or "")).strip()
+    return hashlib.sha1(norm.encode("utf-8")).hexdigest()[:16]
 
 
 def build_subagent_tool_schema(definition: dict) -> dict:
@@ -83,6 +94,15 @@ def build_subagent_tool_schema(definition: dict) -> dict:
     }
 
 
+def _strip_sub_prefix(event_type: str) -> tuple[str, int]:
+    """剥掉所有前置 sub_，返回 (基础类型, 层数)。"""
+    count = 0
+    while event_type.startswith("sub_"):
+        event_type = event_type[4:]
+        count += 1
+    return event_type, count
+
+
 def _forward_event(
     event: dict, subagent_id: str, depth: int, label: str = "",
 ) -> dict | str | None:
@@ -93,11 +113,15 @@ def _forward_event(
         return EventType.DONE
     if event_type == EventType.ERROR:
         return EventType.ERROR
-    if event_type.startswith("sub_"):
+
+    base_type, nested = _strip_sub_prefix(event_type)
+    if nested:
+        # 内层已带层级前缀：按原有层数重拼，避免 sub_sub_sub_ 叠加
         forwarded = dict(event)
-        forwarded["type"] = f"sub_{event_type}"
+        forwarded["type"] = f"{'sub_' * nested}{base_type}"
         forwarded.setdefault("delegate_id", subagent_id)
-        forwarded.setdefault("depth", depth)
+        forwarded["parent_delegate_id"] = subagent_id
+        forwarded.setdefault("depth", nested)
         forwarded.setdefault("agent_type", _SUBAGENT_TYPE)
         if label:
             forwarded.setdefault("label", label)
@@ -302,8 +326,17 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
         subagent_workspace_dir=parent.subagent_workspace_dir,
     )
 
+    # 可下放的元 Subagent：来自根引擎快照；到达深度上限则不再下放
+    child_depth = parent.subagent_depth + 1
+    delegation_defs = dict(getattr(parent, "_delegation_definitions", {}) or {})
+    children: dict[str, dict] = (
+        dict(delegation_defs) if child_depth < parent.max_subagent_depth else {}
+    )
+
     system_prompt = (definition.get("system_prompt") or "").strip()
-    system_prompt += defined_subagent_preamble(str(ROOT_DIR))
+    system_prompt += defined_subagent_preamble(
+        str(ROOT_DIR), can_delegate=bool(children),
+    )
     if resolved.compression_active:
         system_prompt += OFFLOAD_AWARE_PROMPT
 
@@ -319,15 +352,15 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
         subagent_depth=parent.subagent_depth + 1,
     )
     child._interrupt = parent._interrupt
-    child._mounted_subagent_names = set()  # 禁止嵌套用户定义 Subagent
+    child._delegation_definitions = delegation_defs
+    child._delegation_chain = tuple(request.chain)
 
     skill_names = list(definition.get("skills") or [])
     all_skill_names = expand_with_dependencies(skill_names) if skill_names else []
     # 工具只认定义里的 tools（Markdown frontmatter / 数据库），不补默认写工具
     tool_names = set(definition.get("tools") or [])
-    # 第二道防护：子 Agent 永远是叶子，不能拿到任何委派类工具
-    delegation_names = set(getattr(parent, "_mounted_subagent_names", set()) or set())
-    tool_names -= {"Subagent", "Skill"} | delegation_names
+    # 委派工具一律由「主 Agent 挂载集 ∩ meta」注册，不接受定义 tools 里的同名项
+    tool_names -= {"Subagent", "Skill"} | set(children)
     tool_names.discard(str(definition.get("name") or ""))
 
     artifact_dir = (
@@ -384,6 +417,19 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
                 if skill.body:
                     child._system_prompt += skill_quick_reference(name, skill.body)
 
+    # 注册可下放的元 Subagent 为委派工具（TaskTool 语义，handler 由 ToolExecutor 拦截）
+    if children:
+        def _delegation_placeholder(**_kwargs):
+            raise NotImplementedError("用户定义 Subagent 由 ToolExecutor 拦截执行")
+
+        for child_name, sa in children.items():
+            if child_name in child.tool_handlers:
+                continue
+            child.register_tool(build_subagent_tool_schema(sa), _delegation_placeholder)
+        child._mounted_subagents_by_name = dict(children)
+        child._mounted_subagent_names = set(children)
+        child._prompt_builder = None
+
     # 忽略剩余未知工具名
     if tool_names - {"Skill"}:
         _log.warning(
@@ -423,6 +469,22 @@ async def prepare_defined_subagent(
     if not task:
         return "错误：Subagent 的 task 不能为空。"
 
+    # 防环：链上祖先任务不得重复；本引擎已派任务不得重复
+    task_fp = _task_fingerprint(task)
+    chain: tuple[dict, ...] = tuple(getattr(engine, "_delegation_chain", ()) or ())
+    hit = next((x for x in chain if x.get("task_fp") == task_fp), None)
+    if hit:
+        return (
+            f"错误：任务与祖先 {hit.get('name')}/{hit.get('delegate_id')} 完全相同，"
+            f"拒绝递归。请改写成不同输入、不同分块或不同交付范围。"
+        )
+    delegated_fps = getattr(engine, "_delegated_task_fps", None)
+    if delegated_fps is None:
+        delegated_fps = set()
+        engine._delegated_task_fps = delegated_fps
+    if task_fp in delegated_fps:
+        return "错误：本次执行已派出过完全相同的任务，跳过。请合并或改写该任务。"
+
     notes: list[str] = []
     artifact_path: str | None = None
     if definition.get("dynamic"):
@@ -440,12 +502,19 @@ async def prepare_defined_subagent(
         if artifact_note:
             notes.append(artifact_note)
 
+    # 所有校验通过后再登记，避免失败调用污染兄弟去重集合
+    delegated_fps.add(task_fp)
+
     request = DefinedSubagentRequest(
         definition=definition,
         task=task,
         expected_output=tc_input.get("expected_output"),
         artifact_path=artifact_path,
         notes=notes,
+        chain=chain + (
+            {"name": tool_name, "task_fp": task_fp, "delegate_id": subagent_id},
+        ),
+        task_fp=task_fp,
     )
     _log.info(
         "[Subagent] 准备完成: id=%s name=%s dynamic=%s skills=%s tools=%s "
@@ -525,7 +594,7 @@ async def run_defined_subagent(
                 yield {"type": EventType._DELEGATE_ERROR, "message": error_message}
                 return
             if forwarded is not None:
-                if forwarded["type"].endswith("text_delta"):
+                if forwarded["type"] == f"{prefix}text_delta":
                     result_text += event.get("content", "")
                 yield forwarded
     except Exception as e:

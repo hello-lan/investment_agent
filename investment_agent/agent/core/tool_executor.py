@@ -1,11 +1,12 @@
 """工具执行器 + 死循环检测。
 
-用户定义 Subagent 按挂载名拦截，支持同 turn 多个（串行执行）；
-子任务使用独立 token 预算。
+普通工具按顺序串行；同一步内连续的「用户定义 Subagent」并行执行
+（并发上限 max_parallel_subagents），各自使用独立 token 预算。
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import AsyncGenerator, TYPE_CHECKING
@@ -124,68 +125,221 @@ def _is_delegation_call(tc: ToolCall, engine) -> bool:
 # ── 工具执行器 ─────────────────────────────────────────────────────────
 
 class ToolExecutor:
-    """工具执行器：串行执行工具列表；支持同 turn 多个用户定义 Subagent。"""
+    """工具执行器：普通工具串行；同一步内连续的 Subagent 委派并行执行。
+
+    并行规则：按原始调用顺序扫描，遇到「连续的一段委派调用」时整段并发跑
+    （上限 max_parallel_subagents）；普通工具是屏障，保证读写顺序不变。
+    结果按原始调用顺序回填 tool_results，事件按完成先后流式透传。
+    """
 
     async def execute(
         self, tool_calls: list[ToolCall], engine: "AgentEngine",
     ) -> AsyncGenerator[dict, None]:
         tool_results = []
         max_parallel = getattr(engine, "max_parallel_subagents", 3) or 3
-        delegation_seen = 0
+        total = len(tool_calls)
+        i = 0
+        while i < total:
+            tc = tool_calls[i]
+            if not _is_delegation_call(tc, engine):
+                async for event in self._run_plain_tool(engine, tc, tool_results):
+                    yield event
+                i += 1
+                continue
 
-        for tc in tool_calls:
-            yield {"type": EventType.TOOL_CALL, "tool": tc.name, "input": tc.input}
-            t0 = time.monotonic()
-            _delegate_id = None
-            is_delegation = _is_delegation_call(tc, engine)
+            batch: list[ToolCall] = []
+            j = i
+            while (
+                j < total
+                and _is_delegation_call(tool_calls[j], engine)
+                and len(batch) < max_parallel
+            ):
+                batch.append(tool_calls[j])
+                j += 1
+            skipped: list[ToolCall] = []
+            while j < total and _is_delegation_call(tool_calls[j], engine):
+                skipped.append(tool_calls[j])
+                j += 1
 
-            if is_delegation:
-                delegation_seen += 1
-                if delegation_seen > max_parallel:
-                    result = (
-                        f"错误：同一步委派数已达上限 {max_parallel}，"
-                        f"跳过 '{tc.name}'。请拆分到后续步骤或提高 max_parallel_subagents。"
-                    )
-                    _log.warning("[Delegate] %s", result)
-                else:
-                    result = None
-                    async for event in self._execute_defined_subagent(engine, tc, t0):
-                        if isinstance(event, _Value):
-                            result, _delegate_id = event.value
-                        else:
-                            yield event
-            else:
-                handler = engine.tool_handlers.get(tc.name)
-                if not handler:
-                    result = f"Tool '{tc.name}' not found."
-                else:
-                    try:
-                        result = str(await handler(**tc.input))
-                    except Exception as e:
-                        result = f"Tool error: {e}"
+            async for event in self._run_delegations(
+                engine, batch, skipped, tool_results, max_parallel,
+            ):
+                yield event
+            i = j
 
-            duration_ms = int((time.monotonic() - t0) * 1000)
+        yield _Value(tool_results)
+
+    # ── 普通工具（串行）──────────────────────────────────────────────
+
+    @staticmethod
+    async def _run_plain_tool(
+        engine: "AgentEngine", tc: ToolCall, tool_results: list[dict],
+    ) -> AsyncGenerator[dict, None]:
+        yield {"type": EventType.TOOL_CALL, "tool": tc.name, "input": tc.input}
+        t0 = time.monotonic()
+        handler = engine.tool_handlers.get(tc.name)
+        if not handler:
+            result = f"Tool '{tc.name}' not found."
+        else:
+            try:
+                result = str(await handler(**tc.input))
+            except Exception as e:
+                result = f"Tool error: {e}"
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        yield {
+            "type": EventType.TOOL_RESULT,
+            "tool": tc.name,
+            "output": result,
+            "duration_ms": duration_ms,
+        }
+        tool_results.append({
+            "type": EventType.TOOL_RESULT,
+            "tool_use_id": tc.id,
+            "content": result,
+        })
+
+    # ── Subagent 委派（同段并行）─────────────────────────────────────
+
+    async def _run_delegations(
+        self,
+        engine: "AgentEngine",
+        batch: list[ToolCall],
+        skipped: list[ToolCall],
+        tool_results: list[dict],
+        max_parallel: int,
+    ) -> AsyncGenerator[dict, None]:
+        # 先全部 prepare：拿到 delegate_id 才能在 TOOL_CALL 事件里带上，前端据此挂载子树
+        prepared: list[tuple[ToolCall, object]] = []
+        for tc in batch:
+            prep = await prepare_defined_subagent(engine, tc.name, tc.input)
+            prepared.append((tc, prep))
+
+        for tc, prep in prepared:
+            payload: dict = {
+                "type": EventType.TOOL_CALL,
+                "tool": tc.name,
+                "input": tc.input,
+            }
+            if not isinstance(prep, str):
+                payload["delegate_id"] = prep[1]
+            yield payload
+
+        outputs: dict[int, tuple[str, str | None]] = {}
+        started: dict[int, float] = {}
+
+        # prepare 阶段失败的调用：立刻回结果
+        for pos, (tc, prep) in enumerate(prepared):
+            if not isinstance(prep, str):
+                continue
+            _log.info("[Subagent] 执行失败(prepare阶段): %s", prep[:200])
+            outputs[pos] = (prep, None)
             yield {
                 "type": EventType.TOOL_RESULT,
                 "tool": tc.name,
-                "output": result,
-                "duration_ms": duration_ms,
+                "output": prep,
+                "duration_ms": 0,
             }
-            if is_delegation:
+
+        queue: asyncio.Queue = asyncio.Queue()
+        tasks: list[asyncio.Task] = []
+
+        async def _runner(
+            pos: int, tc: ToolCall, request, delegate_id: str, t0: float,
+        ) -> None:
+            try:
+                async for event in ToolExecutor._stream_subagent(
+                    engine, request, delegate_id, t0,
+                ):
+                    if isinstance(event, _Value):
+                        await queue.put((pos, tc, event.value, delegate_id, None))
+                    else:
+                        await queue.put((pos, tc, None, delegate_id, event))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # 单块异常不影响其它块
+                _log.error(
+                    "[Subagent:%s] 执行异常: %s", delegate_id, exc, exc_info=True,
+                )
+                await queue.put(
+                    (pos, tc, (f"Tool error: {exc}", delegate_id), delegate_id, None),
+                )
+
+        for pos, (tc, prep) in enumerate(prepared):
+            if isinstance(prep, str):
+                continue
+            request, delegate_id = prep
+            started[pos] = time.monotonic()
+            tasks.append(asyncio.create_task(
+                _runner(pos, tc, request, delegate_id, started[pos]),
+            ))
+
+        pending = len(tasks)
+        try:
+            while pending:
+                pos, tc, payload, delegate_id, event = await queue.get()
+                if event is not None:
+                    yield event
+                    continue
+                pending -= 1
+                result, did = payload
+                outputs[pos] = (result, did)
+                duration_ms = int((time.monotonic() - started[pos]) * 1000)
+                yield {
+                    "type": EventType.TOOL_RESULT,
+                    "tool": tc.name,
+                    "output": result,
+                    "duration_ms": duration_ms,
+                    "delegate_id": did,
+                }
                 yield {
                     "type": EventType.BUDGET_STATUS,
                     "total_used": engine.total_input_tokens + engine.total_output_tokens,
                     "budget": engine.token_budget,
-                    "remaining": engine.token_budget - engine.total_input_tokens - engine.total_output_tokens,
-                    "delegate_id": _delegate_id,
+                    "remaining": (
+                        engine.token_budget
+                        - engine.total_input_tokens
+                        - engine.total_output_tokens
+                    ),
+                    "delegate_id": did,
                     "depth": engine.subagent_depth + 1,
                 }
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+        # 超并发上限的委派：与旧行为一致，直接给跳过错误
+        for tc in skipped:
+            result = (
+                f"错误：同一步委派数已达上限 {max_parallel}，"
+                f"跳过 '{tc.name}'。请拆分到后续步骤或提高 max_parallel_subagents。"
+            )
+            _log.warning("[Delegate] %s", result)
+            yield {"type": EventType.TOOL_CALL, "tool": tc.name, "input": tc.input}
+            yield {
+                "type": EventType.TOOL_RESULT,
+                "tool": tc.name,
+                "output": result,
+                "duration_ms": 0,
+            }
             tool_results.append({
                 "type": EventType.TOOL_RESULT,
                 "tool_use_id": tc.id,
                 "content": result,
             })
-        yield _Value(tool_results)
+
+        # 回填本段委派的 tool_results（按原始调用顺序）
+        for pos, (tc, _prep) in enumerate(prepared):
+            result, _did = outputs.get(pos, ("(子任务未返回结果)", None))
+            tool_results.append({
+                "type": EventType.TOOL_RESULT,
+                "tool_use_id": tc.id,
+                "content": result,
+            })
+
+    # ── 子 Agent 执行 ────────────────────────────────────────────────
 
     @staticmethod
     async def _execute_defined_subagent(
@@ -198,6 +352,15 @@ class ToolExecutor:
             return
 
         request, delegate_id = prepared
+        async for event in ToolExecutor._stream_subagent(
+            engine, request, delegate_id, t0,
+        ):
+            yield event
+
+    @staticmethod
+    async def _stream_subagent(
+        engine: "AgentEngine", request, delegate_id: str, t0: float,
+    ) -> AsyncGenerator[dict, None]:
         billed_before = (
             getattr(engine, "billed_input_tokens", 0)
             + getattr(engine, "billed_output_tokens", 0)
@@ -222,6 +385,7 @@ class ToolExecutor:
         )
         _log.info(
             "[Subagent] 执行结束: id=%s, tokens_consumed=%d, result_len=%d, duration=%.1fs",
-            delegate_id, billed_after - billed_before, len(result), time.monotonic() - t0,
+            delegate_id, billed_after - billed_before, len(result),
+            time.monotonic() - t0,
         )
         yield _Value((result, delegate_id))

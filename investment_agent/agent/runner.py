@@ -323,6 +323,13 @@ class AgentRunner:
             sa["name"]: sa for sa in mounted if sa.get("name")
         }
         engine._mounted_subagent_names = set(engine._mounted_subagents_by_name)
+        # 可下放的元 Subagent 快照：仅 meta=true 且已挂载的定义
+        engine._delegation_definitions = {
+            sa["name"]: sa
+            for sa in mounted
+            if sa.get("name") and sa.get("meta")
+        }
+        engine._delegation_chain = ()
         engine._prompt_builder = None  # 重新拼装含挂载 Subagent 的委派说明
 
         # skills 为空时不注册 Skill / 脚本工具，LLM 看不到也就无法调用

@@ -153,6 +153,7 @@ async def init_db() -> None:
                 tools         TEXT DEFAULT '[]',      -- 工具列表（JSON）
                 skills        TEXT DEFAULT '[]',      -- 技能列表（JSON）
                 runtime_config TEXT,                  -- 子运行时覆盖（JSON，可空=跟随主 Agent）
+                meta          INTEGER DEFAULT 0,      -- 元 Subagent：可被其他 Subagent 嵌套委派
                 created_at    TEXT,
                 updated_at    TEXT
             );
@@ -749,6 +750,7 @@ async def init_db() -> None:
             ("models", "cache_creation_price", "REAL"),
             ("models", "is_utility", "INTEGER DEFAULT 0"),
             ("subagents", "runtime_config", "TEXT"),
+            ("subagents", "meta", "INTEGER DEFAULT 0"),
         ]
         await _ensure_columns(db, column_migrations)
         await _backfill_implicit_agent_tools(db)

@@ -1761,8 +1761,14 @@ function _sumThinkDuration(steps){
   return total;
 }
 
-function _findRunningStep(steps, toolName){
+function _findRunningStep(steps, toolName, delegateId){
   const list = steps || [];
+  if (delegateId) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const s = list[i];
+      if (s.status === 'running' && s.delegateId === delegateId) return s;
+    }
+  }
   for (let i = list.length - 1; i >= 0; i--) {
     const s = list[i];
     if (s.status === 'running' && (!toolName || s.tool === toolName)) return s;
@@ -1855,7 +1861,7 @@ function _startThinkStep(block, s, opts){
 
 function _finishThinkStep(block, s, opts){
   opts = opts || {};
-  const step = _findRunningStep(s.thinkSteps, opts.tool);
+  const step = _findRunningStep(s.thinkSteps, opts.tool, opts.delegateId);
   if (!step) {
     // 兜底：没有 running 步时补一条已完成记录
     s.thinkStepSeq = (s.thinkStepSeq || 0) + 1;
@@ -2215,10 +2221,11 @@ function _handleStreamEvent(ev, state){
       tool: toolName,
       label: label,
       inputSummary: toolName === 'Skill' ? '' : inputSummary,
+      delegateId: ev.delegate_id || null,
     });
   } else if (ev.type === 'tool_result'){
     const b = _ensureBlock(s, setState);
-    const toolName = (s.pendingTool && s.pendingTool.tool) || ev.tool || '';
+    const toolName = ev.tool || (s.pendingTool && s.pendingTool.tool) || '';
     const output = ev.output != null ? String(ev.output) : '';
     const isError = /^(Tool error:|错误：|子任务执行错误:)/.test(output) ||
       output.indexOf("Tool '") === 0;
@@ -2227,6 +2234,7 @@ function _handleStreamEvent(ev, state){
       detail: output,
       durationMs: ev.duration_ms,
       error: isError,
+      delegateId: ev.delegate_id || null,
       delegateId: ev.delegate_id || null,
     });
     s.pendingTool = null;

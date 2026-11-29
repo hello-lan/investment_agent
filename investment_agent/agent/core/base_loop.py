@@ -114,6 +114,12 @@ class BaseLoopEngine:
         self.max_parallel_subagents = getattr(config, "max_parallel_subagents", 3)
         self._mounted_subagent_names: set[str] = set()
         self._mounted_subagents_by_name: dict = {}
+        # 可下放的元 Subagent 定义快照（由根引擎写入，子引擎继承引用）
+        self._delegation_definitions: dict = {}
+        # 委派链：[{name, task_fp, delegate_id}]，用于祖先任务去重
+        self._delegation_chain: tuple[dict, ...] = ()
+        # 本引擎已派出的任务指纹（兄弟去重），不向下继承
+        self._delegated_task_fps: set[str] = set()
         self.loop_state = None  # 预留给不同 loop 子类维护私有状态
 
         # ── 组合组件 ──

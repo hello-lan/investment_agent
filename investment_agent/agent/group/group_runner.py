@@ -670,7 +670,8 @@ class GroupEngine:
                 depth = 1
             out["depth"] = depth + 1
             out.setdefault("delegate_id", delegate_id)
-            out["parent_delegate_id"] = delegate_id
+            # 已是更深层委派：保留其真实父节点；成员直接派出的子Agent 才挂到成员下
+            out.setdefault("parent_delegate_id", delegate_id)
             return out
 
         # 成员自身事件：类型统一加 sub_ 前缀，depth=1 表示第一层委派单元

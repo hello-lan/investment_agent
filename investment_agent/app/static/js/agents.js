@@ -826,7 +826,7 @@ function setSaModalReadonly(readonly) {
   const overlay = document.getElementById('subagentModalOverlay');
   const fields = [
     'subagentName', 'subagentDesc', 'subagentPrompt', 'subagentModel',
-    'subagentMarkdown',
+    'subagentMarkdown', 'subagentMeta',
     'saRuntimeTokenBudget', 'saRuntimeMaxSingleTurnOutputTokens',
     'saRuntimeCompression', 'saRuntimeTrimThreshold',
     'saRuntimeOffloadThreshold', 'saRuntimeOffloadSummaryChars',
@@ -882,6 +882,7 @@ function collectSubagentForm() {
     tools: selectedSaTools(),
     skills: selectedSaSkills(),
     runtime_config: collectSaRuntimeConfig(),
+    meta: !!document.getElementById('subagentMeta')?.checked,
   };
 }
 
@@ -899,6 +900,7 @@ function formatSubagentMarkdown(item) {
     `model: ${model}`,
   ];
   if (item?.dynamic) lines.push('dynamic: true');
+  if (item?.meta) lines.push('meta: true');
   const rc = item?.runtime_config && typeof item.runtime_config === 'object' ? item.runtime_config : {};
   if (rc.token_budget != null) lines.push(`token_budget: ${rc.token_budget}`);
   if (rc.max_single_turn_output_tokens != null) {
@@ -963,6 +965,7 @@ function parseSubagentMarkdown(md) {
     skills: parseCsvList(fields.skills),
     model_id: resolveModelIdFromMarkdown(fields.model || fields.model_id || ''),
     runtime_config: extractRuntimeConfigFromFields(fields),
+    meta: String(fields.meta || '').toLowerCase() === 'true',
     system_prompt: body,
   };
 }
@@ -976,6 +979,8 @@ function applySubagentForm(item) {
   renderToolOptions(normalizeList(item?.tools), 'subagentTools', {forSubagent: true});
   renderSkillOptions(normalizeList(item?.skills), 'subagentSkills');
   fillSaRuntimeConfig(item?.runtime_config || {});
+  const metaEl = document.getElementById('subagentMeta');
+  if (metaEl) metaEl.checked = !!item?.meta;
   switchSaTab('tools');
 }
 
@@ -1100,6 +1105,7 @@ async function saveSubagent() {
     tools: data.tools,
     skills: data.skills,
     runtime_config: data.runtime_config || {},
+    meta: !!data.meta,
   };
 
   const url = data.id ? subagentApiPath(data.id) : '/api/subagents';
