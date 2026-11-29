@@ -47,6 +47,17 @@ base_dir = data/reports
 | `scripts/fill_sections_index.py` | 把 MD fallback 中缺的顶层/children 合并进主索引 |
 | `scripts/validate_sections_index.py` | 校验索引 |
 
+### 四步速查（参数照抄，默认不要用 `--help` 探测）
+
+```text
+① 下载     download_report.py          kwargs={"stock": "{code}", "start": {year}, "end": {year}, "category": "年报", "save_dir": "{base_dir}/pdf"}
+② 转写     pdf2markdown_fast.py        argv=["{pdf}", "-o", "{md}"]
+③ 建索引   build_outline_index.py      argv=["--pdf", "{pdf}", "--md", "{md}", "--output", "{index}", "--pretty"]
+④ 校验     validate_sections_index.py  argv=["{index}"]
+```
+
+只在上面模板报「参数错误」时，才对单个脚本用一次 `--help`；参数已齐全就不要探测。
+
 **优先 `run_python_script`**（cwd=项目根）。**禁止 `cd`**。仅当专用工具不可用时再用 `run_command`。
 
 ## 级联预检（确认参数后必须先做）

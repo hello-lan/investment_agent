@@ -104,7 +104,8 @@ base_dir = data/reports
 | 3.4 综合 | `references/cross-statement-redflag.md` | 审计、质押、冻结、高管、关联交易、并购并表、募投、三表闭环、三大前提、杜邦（R019–R022、R026、R030、R033、R034） |
 
 块间关系：
-- 前三块互不依赖、可任意顺序、可并行（可分别派给 subagent，每个只读自己那一个文件）
+- 前三块互不依赖、可任意顺序、**必须分别委派**（每个子 Agent 只读自己那一个块文件）；引擎把同一条回复里的多个 `delegate_task` 并发执行，三块同时跑、上下文彼此隔离
+- 块文件位于本技能 `references/` 下：子 Agent 无需挂载本主技能也能只读访问（任何技能 `references/*.md` 都对其只读放行），不要因为怕它读不到就改挂主技能
 - 综合块依赖前三块返回的「命中项 + 待验证 + 移交清单」；缺块时对应闭环标待验证
 - 跨表闭环一律不在前三块定性，写进各自的「移交综合」清单
 
@@ -113,7 +114,76 @@ base_dir = data/reports
 - 用户只点某一块（如利润质量）→ 先跑该块 + 综合块的硬伤组，再把该块写深
 - 任何情况下综合块的硬伤组都要跑，因为审计与治理是前置门槛
 
-每块执行方式一致：把块内「读这些节点」清单整理成读取请求交给读取方 → 拿回原文后按块内清单逐项判断 → 每项写「命中 / 未触发 / 待验证」→ 命中写成「事实数据 + R0xx + 风险推断」→ 按块内模板返回，并把块内「移交综合」清单原样交出。
+### 分块委派（Step 3 的默认执行方式）
+
+审计门槛通过后，**先跑一次预抽取脚本，再一次性派出 3.1 / 3.2 / 3.3**，而不是自己读三个块文件。
+
+**Step 3.0 预抽取（一次脚本调用，别让子 Agent 自己找表）**
+
+PDF 转出的 Markdown 里表格统一滞后于标题（同页表格排在文字之后，甚至翻到下一页），子 Agent 若自己按科目跳读，会在 500KB 正文里耗掉十几次 `read_file`。先由主 Agent 跑一次脚本，把三块需要的「主表 + 附注页」抽成三个带行号的小文件：
+
+```text
+run_python_script(
+  script_path="extensions/skills/annual-report-redflag-scanner/scripts/extract_block_excerpts.py",
+  argv=["--report", report_path, "--index", index_path, "--out-dir", "data/tmp/redflag/excerpts_{code}_{year}"]
+)
+```
+
+产物：`data/tmp/redflag/excerpts_{code}_{year}/balance_sheet.md`、`income_statement.md`、`cashflow.md`（每块约 500~1400 行，已剔除空行 / 页眉 / 页码，行号仍是原报告行号）+ `manifest.json`。脚本已按块覆盖表配好关键词，**不要**自己改用例、也不要让子 Agent 自己跑这个脚本。
+
+预抽取失败（脚本报错、片段为空、缺主表）时退回老路：不传 `excerpt_path`，让子 Agent 自己按 `index_path` 定位。
+
+**Step 3.0.1 再委派**（引擎会并发执行，三块同时跑；分三轮发起等于串行，墙钟时间翻三倍）。示意：
+
+```text
+delegate_task(task="…block: …/balance-sheet-redflag.md… excerpt: …/balance_sheet.md…", skills=[…], tools=[…], output_path="data/tmp/redflag/{code}_{year}_balance_sheet.md")
+delegate_task(task="…block: …/income-statement-redflag.md… excerpt: …/income_statement.md…", skills=[…], tools=[…], output_path="data/tmp/redflag/{code}_{year}_income_statement.md")
+delegate_task(task="…block: …/cashflow-redflag.md… excerpt: …/cashflow.md…", skills=[…], tools=[…], output_path="data/tmp/redflag/{code}_{year}_cashflow.md")
+```
+
+三个 `task` 正文除 `block` 路径、`excerpt` 路径与块名外完全相同。不要「委派一块 → 等结果 → 再委派下一块」。
+
+
+只有以下情况才允许主 Agent 自己做某一块：
+
+1. 当前没有任何委派工具（`delegate_task` 与块级 subagent 都未挂载）；
+2. 并行额度已用尽或预算不足；
+3. 用户明确要求「只做某一块、且不要走委派」。
+
+**优先用系统提示里已挂载的块级 Subagent**（若有专门做单块的 subagent）；没有则用 `delegate_task`，参数固定为：
+
+| 参数 | 取值 |
+|------|------|
+| `skills` | `["annual-report-reading"]`（块文件自包含，**不要**再挂 `annual-report-redflag-scanner` 主技能，省一次技能注入） |
+| `tools` | `["read_file", "run_python_script", "list_files", "write_file"]` |
+| `output_path` | 命中项多（>8 条）时给 `data/tmp/redflag/{code}_{year}_{block}.md`，让子 Agent 落盘、只回摘要 |
+| `expected_output` | 见 `task` 模板中的「交付」段 |
+
+`task` 模板（只替换 5 个变量，**不要**复述阈值、公式、章节规则或自拟 JSON schema）：
+
+```text
+只做一个排雷分块，不要跑其它块，不要给总体评级。
+report_path: {report_path}
+index_path: {index_path}
+block: {块文件路径，例如 extensions/skills/annual-report-redflag-scanner/references/balance-sheet-redflag.md}
+excerpt: {本块预抽取片段路径，例如 data/tmp/redflag/excerpts_000661_2025/balance_sheet.md}
+交付：按 block 文件内模板逐项给「命中 / 未触发 / 待验证」；命中项写「事实数据 + R0xx + 风险推断」，
+证据带章节名与行号；未触发项只写「R0xx 未触发」，不复述取数过程；最后原样交出该块要求的「移交综合」清单。
+取不到的数据写待验证，不要猜。
+不要读其它块文件，也不要读 rules-and-coverage.md / output-contract.md，也不要调用 Skill 加载主技能。
+旧产物：output_path 上若已有同名文件，属上一次运行的残留，忽略其内容、从原文重新计算后覆盖写入，不要「读旧文件核对一遍」就交卷。
+读取纪律：先整段读完 excerpt（每次 ≤450 行，通常 2~3 次读完），它已含本块所需主表与附注；
+只有具体数字确实缺失时，才按行号回查 report_path，最多追加 2 次 read_file，禁止整章通读或全文搜索。
+输出纪律：完整结果只写入 artifact；聊天回复 ≤15 行，只给 status、命中规则编号、待验证条数与 artifact 路径，不要重复正文。
+```
+
+**同一块最多委派 2 次**：首次因子 Agent 超预算 / 报错 / 只交回片段而失败时，只重试一次，并在 task 里补上读取纪律与已读区间；仍失败就由主 Agent 自己接手该块（属上方例外 2），把该块标「部分待验证」，**禁止第三次委派**。接手时按块内清单定向读，不要重复子 Agent 已经读过的区间。
+
+三块返回后：主 Agent 自己跑 3.4 综合块（它依赖前三块的移交清单，且审计与治理属于收口判断），再读 `rules-and-coverage.md` 与 `output-contract.md` 汇总评级、落盘。
+
+**主 Agent 不读块文件**：除上述三种例外，禁止在主上下文读 `balance-sheet-redflag.md` / `income-statement-redflag.md` / `cashflow-redflag.md`，也禁止替子 Agent 预读年报区段再转述。
+
+每块执行方式一致：先整段读 `excerpt`（已含本块主表与附注）→ 按块内清单逐项判断 → 每项写「命中 / 未触发 / 待验证」→ 命中写成「事实数据 + R0xx + 风险推断」→ 按块内模板返回，并把块内「移交综合」清单原样交出。只有确认片段缺某个具体数字时，才按行号回查 `report_path`，最多补 2 次。
 
 **命中异常时追加定向读取**（仍保持定向阅读，列入块内或综合块的回查即可）：
 
@@ -171,6 +241,7 @@ base_dir = data/reports
 - 不要把定位逻辑写回本 skill：章节行号、索引校验、`verify: fail` 处理都属于读取方，本 skill 只发读取请求
 - 不要跳过 Step 2 审计门槛：未出现「标准无保留意见」或「公允反映」表述时必须立即停止，不得继续排雷或落盘；拿不到这两段原文时按未通过处理
 - 不要在单块执行时读 `rules-and-coverage.md` / `output-contract.md`（块文件已内联所需阈值与公式），这两份只在 Step 4 使用
+- 委派可用时，不要在主上下文自己跑 3.1 / 3.2 / 3.3：三个块是设计给 subagent 的隔离单元，主 Agent 只做综合块与收口；也不要先替子 Agent 预读年报区段再转述
 - 不要把附注整段读入上下文；只按异常项目定向回查
 - 不要用全文搜索代替定向读取；读取方报索引缺陷时标「待验证」，不自行补建索引
 - 不要只罗列数字，要解释数字之间是否闭环

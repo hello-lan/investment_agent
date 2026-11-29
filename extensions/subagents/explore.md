@@ -1,6 +1,7 @@
 ---
 name: explore
 description: 只读探查允许范围内的文件。适合目录不熟、文件很多、来回搜索会灌进主上下文的问题。task 须含要回答的问题，可选目录或文件列表。交回短清单（路径、行号、一句事实或简短目录树），不写文件、不给结论。单个已知文件或一次搜索由父 Agent 直接调用工具。
+meta: true
 tools: list_files, read_file, search_text
 skills:
 model:
