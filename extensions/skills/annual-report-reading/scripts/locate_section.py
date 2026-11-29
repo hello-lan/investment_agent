@@ -291,6 +291,25 @@ def heading_aliases(node: Node) -> list[str]:
     return [core] if core else [node.title]
 
 
+def title_equals(text: str, node: Node) -> bool:
+    """行文本与索引标题（或财务报告章节官方别名）逐字相等时直接判为标题。
+
+    真实年报里大量小节标题自带逗号/冒号或超过 40 字，例如
+    「七、公司因不适用准则规定或国家秘密、商业秘密等特殊原因，未按准则披露的情况和原因说明」，
+    只靠长度与标点启发式会把正确节点误判成正文残句。
+    这里只比对完整标题与官方别名，**不比对 node.core**：
+    索引标题本身是正文残句时（如 000858/2024 合并利润表），core 恰等于首行，比对 core 会掩盖缺陷。
+    """
+    text_norm = norm(text)
+    if not text_norm:
+        return False
+    if text_norm == norm(node.title):
+        return True
+    if node.chapter_id in FIN_ALIASES:
+        return any(text_norm == norm(alias) for alias in FIN_ALIASES[node.chapter_id])
+    return False
+
+
 def looks_like_heading(line: str, aliases: list[str]) -> tuple[bool, str]:
     text = (line or "").strip()
     if not text:
@@ -319,6 +338,7 @@ def verify_node(bundle: IndexBundle, node: Node) -> dict:
         "ok": False,
         "reasons": [],
         "heading": "",
+        "exact": False,
         "preview": [],
         "min_lines": MIN_LINES.get(node.chapter_id, 0),
     }
@@ -343,6 +363,10 @@ def verify_node(bundle: IndexBundle, node: Node) -> dict:
                 continue
             if not first_text:
                 first_text = text
+            if title_equals(text, node):
+                heading_text = text
+                info["exact"] = True
+                break
             ok, _ = looks_like_heading(text, heading_aliases(node))
             if ok:
                 heading_text = text
@@ -488,6 +512,10 @@ def print_verify(bundle: IndexBundle, node: Node, indent: str = "  ") -> None:
                 f"--query {scan_query}"
             )
     print(f"{indent}hint: 索引失准，不要直接用该行号硬读；先 scan 再按正文行号读取")
+    print(
+        f"{indent}hint: 标题关键词无命中时，改用该表首行科目名（「营业总收入」「资产总计」"
+        "「经营活动产生的现金流量净额」）在同一区间 scan，命中行号即正文起点"
+    )
 
 
 # ---------------------------------------------------------------- 子命令
@@ -871,8 +899,16 @@ def cmd_scan(args: argparse.Namespace) -> int:
         print(f"  …（还有 {len(hits) - args.max} 处，调大 --max）")
     if not hits:
         print("未命中。hint: 换更短的关键词（如只搜「利润表」），或扩大 --range")
+        print(
+            "hint: 若该标题在建 Markdown 时已丢失，改用目标表首行科目名"
+            "（「营业总收入」「资产总计」「经营活动产生的现金流量净额」）在区间内 scan"
+        )
     elif not any(flag == "H" for _, _, flag in hits):
-        print("note: 只命中正文句子，没有标题行 → Markdown 里没有独立标题，索引缺陷无法在本地按标题修复")
+        print(
+            "note: 只命中正文句子，没有独立标题行 → 该标题在建 Markdown 时已丢失。"
+            "改用目标表首行科目名（如「营业总收入」「资产总计」「经营活动产生的现金流量净额」）"
+            "在可疑区间再 scan 一次，命中的行号即为正文起点；仍无命中再报索引缺陷"
+        )
     return 0
 
 

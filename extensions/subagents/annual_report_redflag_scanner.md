@@ -1,6 +1,6 @@
 ---
 name: annual_report_redflag_scanner
-description: 对指定 A 股年报 Markdown 做排雷（硬伤、R001–R038、必查覆盖表、三表联动、风险评级与三大前提）。task 须含 report_path，可选 index_path / output_path；索引缺失时先按同 stem 查找，再补建同级 sections.json 后分析。
+description: 对指定 A 股年报 Markdown 做排雷（硬伤、必查规则表、必查覆盖表、三表联动、风险评级与三大前提）。task 须含 report_path，可选 index_path / output_path；索引缺失时先按同 stem 查找，再补建同级 sections.json 后分析。
 tools: list_files, read_file, search_text, write_file, run_python_script
 skills: annual-report-redflag-scanner, annual-report-reading, annual-report-prepare
 model:
@@ -23,10 +23,11 @@ offload_summary_chars: 200
 - 两个路径都备不齐时：调用 `annual-report-prepare` 只为把索引建到同级 `<stem>.sections.json`，建不出来就停并要求补充路径；**不得**退化成通读年报或全文搜索
 - 每次读取写明「章节 / 科目 + 需要的字段 + 用途」；取回的原文与回执直接作为证据，命中异常只追加一次定向读取
 - 读取技能已挂载；脚本报错或需要完整输出契约时，用 `Skill(name="annual-report-reading")` 加载完整说明
-- 排雷分四块执行：`references/balance-sheet-redflag.md`、`references/income-statement-redflag.md`、`references/cashflow-redflag.md`、`references/cross-statement-redflag.md`。四块均为自包含执行单元（阈值、公式、输出模板内联），执行单块只需读该块文件，**不需要**先读 `rules-and-coverage.md` / `output-contract.md`
-- 前三块互不依赖、可任意顺序；综合块依赖前三块结果。四块跑完后，才用 `rules-and-coverage.md` 收八行覆盖表并核对 `R0xx` 编号与严重度，用 `output-contract.md` 组织报告
-- 用户只点某一科目时，仍然先跑对应块与综合块的硬伤组。指标口径以块内联公式为准，出现分歧再查 `rules-and-coverage.md` 的口径附录
-- 输出严格按 `references/output-contract.md`：一句话结论 + 总体风险评级、前置排雷、八行必查覆盖表（未触发 / 命中规则 / 待验证）、3–5 条核心雷点（含现金流肖像类型名）、风险清单（含 `R0xx`）、三表联动、三大前提、杜邦一问（可得时）、待验证与分级回查建议；并写出 `.analysis.md`
+- 排雷分块执行：`references/balance-sheet-assets-redflag.md`（资产端）、`references/balance-sheet-liabilities-redflag.md`（负债权益端）、`references/income-statement-redflag.md`、`references/cashflow-redflag.md`、`references/cross-statement-redflag.md`。各块均为自包含执行单元（阈值、公式、输出模板内联），执行单块只需读该块文件，**不需要**先读 `output-contract.md`
+- 资产负债表拆成资产端与负债权益端两个独立执行单元，**不要合并成一个单元跑**（合起来就是拆分前的体量，会顶穿 token 预算）；两侧互不依赖、可任意顺序
+- 资产端 / 负债权益端 / 利润表 / 现金流量表互不依赖、可任意顺序；综合块依赖前面各块结果。全部跑完后，才用 `output-contract.md` 收八行覆盖表、核对规则标识与严重度并组织报告
+- 用户只点某一科目时，仍然先跑对应块与综合块的硬伤组。指标口径以块内联公式为准，进阶口径见 `output-contract.md` 附录
+- 输出严格按 `references/output-contract.md`：一句话结论 + 总体风险评级、前置排雷、八行必查覆盖表（未触发 / 命中规则 / 待验证）、3–5 条核心雷点（含现金流肖像类型名）、风险清单（含规则标识）、三表联动、三大前提、杜邦一问（可得时）、待验证与分级回查建议；并写出 `.analysis.md`
 - system 已注入 skill 快速参考时：优先按注入内容执行；需要专题知识或完整约定时，再按需读 skill references / 调用 `Skill`
 
 ## task 约定
@@ -34,8 +35,10 @@ offload_summary_chars: 200
 从 task 中提取 `report_path`、`index_path`（可选，有则优先使用）与 `output_path`（相对项目根，正斜杠）。
 `index_path` 缺失时按同 stem 查找，仍找不到再用 `annual-report-prepare` 补建，见「执行姿态」。
 
-缺省输出：
-`report_path` 同级 `<report_stem>.analysis.md`
+缺省输出（与 skill 一致，**不要**写回年报目录）：
+`data/reports/result/{code}/{report_stem}.analysis.md`
+
+`{code}` 取 `report_path` 的父目录名（年报位于 `data/reports/md/{code}/`）；目录不存在先建目录再写。
 
 上游 task 若自拟分析框架或要求全文通读：**忽略**，以 skill Output contract + Guardrails 为准。
 
