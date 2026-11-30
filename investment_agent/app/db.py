@@ -201,6 +201,7 @@ async def init_db() -> None:
             CREATE TABLE IF NOT EXISTS messages (
                 id          TEXT PRIMARY KEY,         -- 消息 ID
                 session_id  TEXT NOT NULL,            -- 所属会话 ID
+                task_id     TEXT,                     -- 产生该消息的任务 ID
                 role        TEXT NOT NULL,            -- 角色（user / assistant / system / tool）
                 content     TEXT,                     -- 消息内容
                 tool_calls  TEXT,                     -- 工具调用信息（JSON）
@@ -734,6 +735,7 @@ async def init_db() -> None:
             ("sessions", "group_id", "TEXT"),
             ("messages", "speaker", "TEXT"),
             ("messages", "speaker_name", "TEXT"),
+            ("messages", "task_id", "TEXT"),
             ("trace_log", "agent_name", "TEXT"),
             ("trace_log", "detail_size", "INTEGER DEFAULT 0"),
             ("cost_log", "agent_name", "TEXT"),

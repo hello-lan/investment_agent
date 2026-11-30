@@ -56,7 +56,7 @@ class SessionService:
 
             cursor = await db.execute(
                 "SELECT id, role, content, tool_calls, token_usage, "
-                "speaker, speaker_name, created_at "
+                "speaker, speaker_name, task_id, created_at "
                 "FROM messages WHERE session_id = ? ORDER BY created_at",
                 (session_id,),
             )

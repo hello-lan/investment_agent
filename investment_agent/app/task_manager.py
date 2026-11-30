@@ -168,6 +168,7 @@ class TaskManager:
             ):
                 # done 前先落库，把 message_id 带给前端（便于 Fork）
                 if event_type == "done" and not state.assistant_saved:
+                    event = {**event, "task_id": state.task_id}
                     try:
                         state.runner.set_assistant_content(state.accumulated_text)
                         msg_id = await self._safe_save_response(state)
@@ -240,7 +241,7 @@ class TaskManager:
             return None
 
         return await state.runner.storage.save_assistant_message(
-            state.session_id, state.accumulated_text,
+            state.session_id, state.accumulated_text, task_id=state.task_id,
         )
 
     async def _safe_save_snapshot(self, state: _TaskState) -> None:

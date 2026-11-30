@@ -115,11 +115,12 @@ function _msgIdentityHtmlFor(identity){
   '</div>';
 }
 
-function _appendSpeakerBubble(identity, md, messageId){
+function _appendSpeakerBubble(identity, md, messageId, taskId){
   const colorStyle = identity.color ? ' style="--member-color:' + identity.color + '"' : '';
   const idAttr = messageId ? ' data-message-id="' + escapeHtml(String(messageId)) + '"' : '';
+  const taskAttr = taskId ? ' data-task-id="' + escapeHtml(String(taskId)) + '"' : '';
   const node = _appendShareRow(
-    '<div class="msg assistant member"' + colorStyle + idAttr + '>' +
+    '<div class="msg assistant member"' + colorStyle + idAttr + taskAttr + '>' +
       _msgIdentityHtmlFor(identity) +
       '<div class="msg-bubble">' + renderMarkdown(md) + '</div>' +
       _msgCopyBtnHtml(true) +
@@ -127,6 +128,7 @@ function _appendSpeakerBubble(identity, md, messageId){
   );
   _setMsgCopyText(node, md);
   if (messageId) node.dataset.messageId = String(messageId);
+  if (taskId) node.dataset.taskId = String(taskId);
   if (window.MdCharts) window.MdCharts.enhance(node.querySelector('.msg-bubble') || node);
   return node;
 }
@@ -183,6 +185,11 @@ function _msgCopyBtnHtml(withShare, withUserExtras){
         '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><path d="M12 8v2a4 4 0 0 1-4 4H8"/><path d="M12 10a4 4 0 0 0 4 4h0"/><path d="M8 16v2"/><path d="M16 16v2"/></svg>' +
       '</button>'
     : '';
+  const download = withShare
+    ? '<button type="button" class="btn-download-log" title="下载本轮执行日志" aria-label="下载本轮执行日志">' +
+        '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v9.6"/><path d="M7.4 8.6 12 13.2l4.6-4.6"/><path d="M4.6 15.2v2.3A2.5 2.5 0 0 0 7.1 20h9.8a2.5 2.5 0 0 0 2.5-2.5v-2.3"/></svg>' +
+      '</button>'
+    : '';
   const userExtras = withUserExtras
     ? '<button type="button" class="btn-edit-msg" title="编辑并重跑" aria-label="编辑">' +
         '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>' +
@@ -192,7 +199,7 @@ function _msgCopyBtnHtml(withShare, withUserExtras){
     '<button type="button" class="btn-copy-msg" title="复制" aria-label="复制">' +
       '<svg class="icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>' +
       '<svg class="icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>' +
-    '</button>' + userExtras + fork + share + '</div>';
+    '</button>' + download + userExtras + fork + share + '</div>';
 }
 
 function _shareCheckHtml(){
@@ -251,6 +258,89 @@ async function copyMessage(btn){
     btn.title = '复制';
     btn.setAttribute('aria-label', '复制');
   }, 1500);
+}
+
+/* ---- 下载本次对话的执行日志（trace_log 导出） ---- */
+
+function _flashActionBtn(btn, text, ms){
+  if (!btn) return;
+  const prevTitle = btn.dataset.defaultTitle || btn.title;
+  const prevAria = btn.dataset.defaultAria || btn.getAttribute('aria-label') || '';
+  btn.dataset.defaultTitle = prevTitle;
+  btn.dataset.defaultAria = prevAria;
+  clearTimeout(btn._flashTimer);
+  btn.title = text;
+  btn.setAttribute('aria-label', text);
+  btn._flashTimer = setTimeout(function(){
+    btn.title = prevTitle;
+    btn.setAttribute('aria-label', prevAria);
+  }, ms || 1800);
+}
+
+function _filenameFromDisposition(header){
+  const raw = String(header || '');
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(raw);
+  if (star) {
+    try { return decodeURIComponent(star[1].trim()); } catch (_) { return star[1].trim(); }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(raw);
+  return plain ? plain[1].trim() : '';
+}
+
+async function downloadTraceLog(btn){
+  const msg = btn && btn.closest ? btn.closest('.msg') : null;
+  const taskId = (msg && msg.dataset.taskId) || '';
+  const sid = currentSessionId || (msg && msg.dataset.sessionId) || '';
+  if (!sid) {
+    _flashActionBtn(btn, '暂无会话');
+    return;
+  }
+  if (btn && btn.dataset.busy === '1') return;
+  if (btn) {
+    btn.dataset.busy = '1';
+    btn.disabled = true;
+    btn.classList.add('is-downloading');
+  }
+  try {
+    const params = new URLSearchParams({ session_id: sid });
+    if (taskId) params.set('task_id', taskId);
+    const res = await fetch('/api/observability/export/traces?' + params.toString());
+    if (!res.ok) {
+      let detail = taskId ? '该轮任务暂无执行日志' : '该会话暂无执行日志';
+      try {
+        const data = await res.json();
+        if (data && typeof data.detail === 'string') detail = data.detail;
+      } catch (_) {}
+      _flashActionBtn(btn, detail);
+      return;
+    }
+    const blob = await res.blob();
+    let filename = _filenameFromDisposition(res.headers.get('Content-Disposition'));
+    if (!filename) {
+      const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 15);
+      filename = 'trace_' + sid.slice(0, 48)
+        + (taskId ? '_' + taskId.slice(0, 32) : '')
+        + '_' + stamp + '.json';
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 1500);
+    _flashActionBtn(btn, taskId ? '已下载本轮日志' : '该条无任务记录，已导出整段会话');
+  } catch (e) {
+    _flashActionBtn(btn, '下载失败');
+  } finally {
+    if (btn) {
+      btn.dataset.busy = '';
+      btn.disabled = false;
+      btn.classList.remove('is-downloading');
+    }
+  }
 }
 
 function _shareRows(){
@@ -1431,19 +1521,19 @@ async function loadSession(sid){
     if (window.MdCharts) window.MdCharts.disposeDetached();
     (data.messages || []).forEach(m => {
       if (m.role === 'user') {
-        appendUserMsg(m.content, m.id);
+        appendUserMsg(m.content, m.id, m.task_id);
       } else if (m.role === 'assistant') {
         if (m.speaker && m.speaker !== 'host') {
           _appendSpeakerBubble(_identityFor({
             speaker: m.speaker,
             speaker_name: m.speaker_name,
-          }), m.content, m.id);
+          }), m.content, m.id, m.task_id);
         } else if (m.speaker === 'host') {
           const identity = _identityFor({speaker: 'host', speaker_name: m.speaker_name || '主持人'});
           identity.color = '#1a73e8';
-          _appendSpeakerBubble(identity, m.content, m.id);
+          _appendSpeakerBubble(identity, m.content, m.id, m.task_id);
         } else {
-          appendAssistantMsg(m.content, m.id);
+          appendAssistantMsg(m.content, m.id, m.task_id);
         }
       }
     });
@@ -1563,11 +1653,12 @@ function clearFile(){
   if (attachments) attachments.hidden = true;
 }
 
-function appendUserMsg(text, messageId){
+function appendUserMsg(text, messageId, taskId){
   const w = document.getElementById('welcome'); if (w) w.remove();
   const idAttr = messageId ? ' data-message-id="' + escapeHtml(String(messageId)) + '"' : '';
+  const taskAttr = taskId ? ' data-task-id="' + escapeHtml(String(taskId)) + '"' : '';
   const node = _appendShareRow(
-    '<div class="msg user"' + idAttr + '>' +
+    '<div class="msg user"' + idAttr + taskAttr + '>' +
       _msgIdentityHtml('user') +
       '<div class="msg-bubble">' + linkifyDataPaths(escapeHtml(text)) + '</div>' +
       _msgCopyBtnHtml(false, true) +
@@ -1575,6 +1666,7 @@ function appendUserMsg(text, messageId){
   );
   _setMsgCopyText(node, text);
   if (messageId) node.dataset.messageId = String(messageId);
+  if (taskId) node.dataset.taskId = String(taskId);
   return node;
 }
 
@@ -1586,10 +1678,11 @@ function updateUserMsgBubble(node, text){
   _setMsgCopyText(node, text);
 }
 
-function appendAssistantMsg(md, messageId){
+function appendAssistantMsg(md, messageId, taskId){
   const idAttr = messageId ? ' data-message-id="' + escapeHtml(String(messageId)) + '"' : '';
+  const taskAttr = taskId ? ' data-task-id="' + escapeHtml(String(taskId)) + '"' : '';
   const node = _appendShareRow(
-    '<div class="msg assistant"' + idAttr + '>' +
+    '<div class="msg assistant"' + idAttr + taskAttr + '>' +
       _msgIdentityHtml('assistant') +
       '<div class="msg-bubble">' + renderMarkdown(md) + '</div>' +
       _msgCopyBtnHtml(true) +
@@ -1597,11 +1690,12 @@ function appendAssistantMsg(md, messageId){
   );
   _setMsgCopyText(node, md);
   if (messageId) node.dataset.messageId = String(messageId);
+  if (taskId) node.dataset.taskId = String(taskId);
   if (window.MdCharts) window.MdCharts.enhance(node.querySelector('.msg-bubble') || node);
   return node;
 }
 
-function _createReplyBlock(identity){
+function _createReplyBlock(identity, taskId){
   const isMember = !!identity;
   const meta = isMember ? _msgIdentityHtmlFor(identity) : _msgIdentityHtml('assistant');
   const colorStyle = isMember && identity.color
@@ -1632,6 +1726,8 @@ function _createReplyBlock(identity){
     '</div></div>';
   document.getElementById('messages').appendChild(row);
   const container = row.querySelector('.msg');
+  const tid = taskId === undefined ? currentTaskId : taskId;
+  if (tid) container.dataset.taskId = String(tid);
   return {
     container,
     bodyEl: container.querySelector('.bubble-content'),
@@ -2223,7 +2319,7 @@ function _handleStreamEvent(ev, state){
     removeThinking();
     const identity = _identityFor({speaker: 'host', speaker_name: ev.speaker_name || '主持人'});
     identity.color = '#1a73e8';
-    _appendSpeakerBubble(identity, ev.content || '');
+    _appendSpeakerBubble(identity, ev.content || '', null, currentTaskId);
     return;
   }
   // 成员事件：只在该 delegate_id 已有成员气泡时接管，避免影响单 Agent 的子 Agent 渲染
@@ -2350,6 +2446,7 @@ function _handleStreamEvent(ev, state){
       s.thinkLive = false;
       _collapseThink(b, s.thinkSteps);
       if (ev.message_id) b.container.dataset.messageId = String(ev.message_id);
+      if (ev.task_id) b.container.dataset.taskId = String(ev.task_id);
     } else { removeThinking(); }
     totalInputTokens += (ev.usage?.input_tokens || 0);
     totalOutputTokens += (ev.usage?.output_tokens || 0);
@@ -2827,19 +2924,19 @@ async function reconnectToTask(sessionId, taskId){
     }
     (data.messages || []).forEach(m => {
       if (m.role === 'user') {
-        appendUserMsg(m.content, m.id);
+        appendUserMsg(m.content, m.id, m.task_id);
       } else if (m.role === 'assistant') {
         if (m.speaker && m.speaker !== 'host') {
           _appendSpeakerBubble(_identityFor({
             speaker: m.speaker,
             speaker_name: m.speaker_name,
-          }), m.content, m.id);
+          }), m.content, m.id, m.task_id);
         } else if (m.speaker === 'host') {
           const identity = _identityFor({speaker: 'host', speaker_name: m.speaker_name || '主持人'});
           identity.color = '#1a73e8';
-          _appendSpeakerBubble(identity, m.content, m.id);
+          _appendSpeakerBubble(identity, m.content, m.id, m.task_id);
         } else {
-          appendAssistantMsg(m.content, m.id);
+          appendAssistantMsg(m.content, m.id, m.task_id);
         }
       }
     });
@@ -4779,6 +4876,13 @@ function _initFileDrawer(){
         e.preventDefault();
         e.stopPropagation();
         copyMessage(copyBtn);
+        return;
+      }
+      const downloadBtn = e.target.closest('.btn-download-log');
+      if (downloadBtn && messages.contains(downloadBtn)) {
+        e.preventDefault();
+        e.stopPropagation();
+        downloadTraceLog(downloadBtn);
         return;
       }
       const editBtn = e.target.closest('.btn-edit-msg');

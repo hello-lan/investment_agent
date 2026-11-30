@@ -192,6 +192,7 @@ body.left-split-resizing {
 .msg-actions { display: flex; align-items: center; gap: 4px; }
 .msg.user .msg-actions { justify-content: flex-end; }
 .btn-copy-msg,
+.btn-download-log,
 .btn-edit-msg,
 .btn-fork-msg {
   display: inline-flex; align-items: center; justify-content: center;
@@ -200,8 +201,15 @@ body.left-split-resizing {
   transition: background var(--ease), color var(--ease);
 }
 .btn-copy-msg:hover,
+.btn-download-log:hover,
 .btn-edit-msg:hover,
 .btn-fork-msg:hover { background: var(--c-primary-light); color: var(--c-text-2); }
+.btn-download-log:disabled { opacity: 0.5; cursor: progress; }
+.btn-download-log.is-downloading svg { animation: btn-download-pulse 0.9s ease-in-out infinite; }
+@keyframes btn-download-pulse {
+  0%, 100% { transform: translateY(0); opacity: 1; }
+  50% { transform: translateY(2px); opacity: 0.55; }
+}
 .btn-copy-msg.copied { color: var(--c-success); }
 .btn-copy-msg .icon-check { display: none; }
 .btn-copy-msg.copied .icon-copy { display: none; }

@@ -70,20 +70,24 @@ class SqliteStorage:
                     await db.commit()
         return session_id
 
-    async def save_user_message(self, session_id: str, content: str) -> str:
+    async def save_user_message(
+        self, session_id: str, content: str, task_id: str | None = None,
+    ) -> str:
         """保存用户消息，返回 message_id。"""
         msg_id = str(uuid.uuid4())
         now = datetime.now(timezone.utc).isoformat()
         async with get_db() as db:
             await db.execute(
-                "INSERT INTO messages (id, session_id, role, content, created_at) "
-                "VALUES (?, ?, 'user', ?, ?)",
-                (msg_id, session_id, content, now),
+                "INSERT INTO messages (id, session_id, task_id, role, content, created_at) "
+                "VALUES (?, ?, ?, 'user', ?, ?)",
+                (msg_id, session_id, task_id, content, now),
             )
             await db.commit()
         return msg_id
 
-    async def save_assistant_message(self, session_id: str, content: str) -> str:
+    async def save_assistant_message(
+        self, session_id: str, content: str, task_id: str | None = None,
+    ) -> str:
         """保存 assistant 回复，返回 message_id。"""
         if not content:
             return ""
@@ -91,15 +95,17 @@ class SqliteStorage:
         now = datetime.now(timezone.utc).isoformat()
         async with get_db() as db:
             await db.execute(
-                "INSERT INTO messages (id, session_id, role, content, created_at) "
-                "VALUES (?, ?, 'assistant', ?, ?)",
-                (msg_id, session_id, content, now),
+                "INSERT INTO messages "
+                "(id, session_id, task_id, role, content, created_at) "
+                "VALUES (?, ?, ?, 'assistant', ?, ?)",
+                (msg_id, session_id, task_id, content, now),
             )
             await db.commit()
         return msg_id
 
     async def save_group_message(
         self, session_id: str, content: str, speaker: str, speaker_name: str,
+        task_id: str | None = None,
     ) -> str:
         """保存群聊消息（带发言者标签），返回 message_id。"""
         if not content:
@@ -110,12 +116,23 @@ class SqliteStorage:
         async with get_db() as db:
             await db.execute(
                 "INSERT INTO messages "
-                "(id, session_id, role, content, speaker, speaker_name, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (msg_id, session_id, role, content, speaker, speaker_name, now),
+                "(id, session_id, task_id, role, content, speaker, speaker_name, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (msg_id, session_id, task_id, role, content, speaker, speaker_name, now),
             )
             await db.commit()
         return msg_id
+
+    async def set_message_task(self, message_id: str | None, task_id: str) -> None:
+        """把已保存的消息归到某个 task 名下。"""
+        if not message_id or not task_id:
+            return
+        async with get_db() as db:
+            await db.execute(
+                "UPDATE messages SET task_id = ? WHERE id = ?",
+                (task_id, message_id),
+            )
+            await db.commit()
 
     async def load_group_timeline(self, session_id: str) -> list[dict]:
         """加载群聊时间线（含发言者），供主持人/成员共享上下文。"""

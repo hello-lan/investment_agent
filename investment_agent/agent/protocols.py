@@ -85,21 +85,26 @@ class Storage(Protocol):
         ...
 
     async def save_user_message(
-        self, session_id: str, content: str,
+        self, session_id: str, content: str, task_id: str | None = None,
     ) -> str:
         """保存用户消息，返回 message_id。"""
         ...
 
     async def save_assistant_message(
-        self, session_id: str, content: str,
+        self, session_id: str, content: str, task_id: str | None = None,
     ) -> str:
         """保存 assistant 回复，返回 message_id。"""
         ...
 
     async def save_group_message(
         self, session_id: str, content: str, speaker: str, speaker_name: str,
+        task_id: str | None = None,
     ) -> str:
         """保存群聊消息（带发言者标签），返回 message_id。"""
+        ...
+
+    async def set_message_task(self, message_id: str | None, task_id: str) -> None:
+        """把已保存的消息归到某个 task 名下。"""
         ...
 
     async def load_group_timeline(self, session_id: str) -> list[dict]:

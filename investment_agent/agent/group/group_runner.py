@@ -902,7 +902,8 @@ class GroupEngine:
             return
         try:
             await self.storage.save_group_message(
-                self.session_id, content, speaker, speaker_name
+                self.session_id, content, speaker, speaker_name,
+                task_id=self.task_id,
             )
         except Exception:  # noqa: BLE001
             _log.exception("群聊消息落库失败 session=%s", self.session_id)
@@ -1065,6 +1066,9 @@ class GroupAgentRunner:
         self._engines[engine.task_id] = engine
         # 注册到主引擎表：复用 interrupt / get_engine / cleanup 的既有链路
         AgentRunner._engines[engine.task_id] = engine  # noqa: SLF001
+
+        # 用户消息归属本轮 task，便于按 task 导出执行日志
+        await self._storage.set_message_task(self._turn_user_message_id, engine.task_id)
         return engine.task_id, session_id
 
     async def prepare_context(self, task_id: str, *, hooks=None) -> list[dict]:

@@ -77,14 +77,16 @@ class AgentRunner:
             collaboration_mode=collaboration_mode,
         )
 
-        # 2. 保存用户消息
-        self._turn_user_message_id = await self._storage.save_user_message(session_id, message)
-
-        # 3. 创建引擎（含工具/技能注册）
+        # 2. 创建引擎（含工具/技能注册）
         from .tools.http_retrieve import refresh_instance_cache
         await refresh_instance_cache()
         mode = await self._storage.get_collaboration_mode(session_id)
         engine = self._create_engine(config, session_id, collaboration_mode=mode)
+
+        # 3. 保存用户消息，归属到本轮 task，便于按 task 导出执行日志
+        self._turn_user_message_id = await self._storage.save_user_message(
+            session_id, message, task_id=engine.task_id,
+        )
 
         self._engines[engine.task_id] = engine
         return engine.task_id, session_id
@@ -113,6 +115,9 @@ class AgentRunner:
         await refresh_instance_cache()
         mode = await self._storage.get_collaboration_mode(session_id)
         engine = self._create_engine(config, session_id, collaboration_mode=mode)
+
+        # 重试的新 task 接管该用户消息
+        await self._storage.set_message_task(self._turn_user_message_id, engine.task_id)
 
         self._engines[engine.task_id] = engine
         return engine.task_id, session_id
