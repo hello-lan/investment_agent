@@ -9,6 +9,7 @@ from ._signals import _Terminal, _Value
 from ..constants import EventType, StopReason
 from .provider import ModelProvider, LLMResponse, ToolCall
 from .prompt_builder import PromptBuilder
+from .token_meter import TokenMeter
 from .tool_executor import ToolExecutor, LoopDetector
 from .safety_checker import SafetyChecker
 from .context_trimmer import ContextTrimmer
@@ -66,6 +67,8 @@ class BaseLoopEngine:
         self.provider = provider
         self.tools: list[dict] = []
         self.tool_handlers: dict[str, Callable] = {}
+        # 工具风险等级（name → L0..L4），供上下文预算按风险裁剪时保留只读工具
+        self.tool_risk_levels: dict[str, int] = {}
         self._skills: list = []
         self._allowed_skill_names: set[str] = set()
         self._interrupt = asyncio.Event()
@@ -96,13 +99,7 @@ class BaseLoopEngine:
         self.offload_summary_chars = config.offload_summary_chars
         self.subagent_workspace_dir = config.subagent_workspace_dir
 
-        self.total_input_tokens = 0
-        self.total_output_tokens = 0
-        # 子 Agent 用量：仅用于费用统计，不计入本引擎 token_budget
-        self.billed_input_tokens = 0
-        self.billed_output_tokens = 0
-        self.total_cache_read_tokens = 0
-        self.total_cache_creation_tokens = 0
+        self.tokens = TokenMeter()
         self._last_input_tokens = 0       # 上一次 LLM 调用的 input_tokens（非累计，用于阈值判断）
         self._llm_call_count = 0          # LLM 调用次数统计
         self._tool_call_count = 0         # 工具调用次数统计
@@ -132,12 +129,72 @@ class BaseLoopEngine:
 
         self._messages: list[dict] = []
 
+    # ── Token 计量（对外保持旧字段名，内部统一走 TokenMeter）──────────
+
+    @property
+    def total_input_tokens(self) -> int:
+        """本引擎自身累计输入 token（不含子 Agent）。"""
+        return self.tokens.input
+
+    @total_input_tokens.setter
+    def total_input_tokens(self, value: int) -> None:
+        self.tokens.input = int(value)
+
+    @property
+    def total_output_tokens(self) -> int:
+        """本引擎自身累计输出 token（不含子 Agent）。"""
+        return self.tokens.output
+
+    @total_output_tokens.setter
+    def total_output_tokens(self, value: int) -> None:
+        self.tokens.output = int(value)
+
+    @property
+    def total_cache_read_tokens(self) -> int:
+        return self.tokens.cache_read
+
+    @total_cache_read_tokens.setter
+    def total_cache_read_tokens(self, value: int) -> None:
+        self.tokens.cache_read = int(value)
+
+    @property
+    def total_cache_creation_tokens(self) -> int:
+        return self.tokens.cache_creation
+
+    @total_cache_creation_tokens.setter
+    def total_cache_creation_tokens(self, value: int) -> None:
+        self.tokens.cache_creation = int(value)
+
+    @property
+    def billed_input_tokens(self) -> int:
+        """子 Agent 累计输入 token（仅费用统计，不占本引擎预算）。"""
+        return self.tokens.billed_input
+
+    @billed_input_tokens.setter
+    def billed_input_tokens(self, value: int) -> None:
+        self.tokens.billed_input = int(value)
+
+    @property
+    def billed_output_tokens(self) -> int:
+        """子 Agent 累计输出 token（仅费用统计，不占本引擎预算）。"""
+        return self.tokens.billed_output
+
+    @billed_output_tokens.setter
+    def billed_output_tokens(self, value: int) -> None:
+        self.tokens.billed_output = int(value)
+
     # ── 注册 / 属性 ──────────────────────────────────────────────────
 
-    def register_tool(self, schema: dict, handler: Callable) -> None:
-        """注册工具：schema 给 LLM 看，handler 执行实际逻辑"""
+    def register_tool(
+        self, schema: dict, handler: Callable, risk_level: int = 0,
+    ) -> None:
+        """注册工具：schema 给 LLM 看，handler 执行实际逻辑。
+
+        risk_level 参与上下文预算裁剪（预算不足时优先剔除高风险工具）。
+        """
         self.tools.append(schema)
         self.tool_handlers[schema["name"]] = handler
+        self.tool_risk_levels[schema["name"]] = int(risk_level or 0)
 
     def register_skill(self, skill) -> None:
         """注册技能：记录 skill 对象，供 system_prompt property 拼接 prompt"""
@@ -209,10 +266,10 @@ class BaseLoopEngine:
             if isinstance(event, _Value):
                 tool_results = event.value
             else:
-                if event.get("type") == EventType.TOOL_RESULT:
-                    output = str(event.get("output", ""))
-                    if "error" in output.lower() or "失败" in output or "错误" in output:
-                        has_error = True
+                # 只有工具执行失败（未注册 / 抛异常 / 子任务报错）才算 error，
+                # 不再根据输出文本里是否含 "error" 猜测。
+                if event.get("type") == EventType.TOOL_RESULT and event.get("is_error"):
+                    has_error = True
                 yield event
         yield _Value((tool_results, has_error))
 
@@ -231,28 +288,13 @@ class BaseLoopEngine:
 
     def build_done_event(self) -> dict:
         """构造 done 事件。"""
-        billed_in = getattr(self, "billed_input_tokens", 0)
-        billed_out = getattr(self, "billed_output_tokens", 0)
-        total_in = self.total_input_tokens + billed_in
-        total_out = self.total_output_tokens + billed_out
         return {
             "type": EventType.DONE,
-            "usage": {
-                "input_tokens": total_in,
-                "output_tokens": total_out,
-                "cache_read_tokens": self.total_cache_read_tokens,
-                "cache_creation_tokens": self.total_cache_creation_tokens,
-            },
-            "stats": {
-                "llm_calls": self._llm_call_count,
-                "tool_calls": self._tool_call_count,
-                "cache_hit_ratio": round(
-                    self.total_cache_read_tokens / max(total_in, 1) * 100, 1
-                ),
-                "avg_tokens_per_call": (
-                    (total_in + total_out) // max(self._llm_call_count, 1)
-                ),
-            },
+            "usage": self.tokens.usage(),
+            "stats": self.tokens.stats(
+                llm_calls=self._llm_call_count,
+                tool_calls=self._tool_call_count,
+            ),
         }
 
     # ── 主循环 ────────────────────────────────────────────────────────
@@ -422,10 +464,7 @@ class BaseLoopEngine:
             yield {"type": EventType.ERROR, "message": str(e)}
             return
 
-        self.total_input_tokens += response.input_tokens
-        self.total_output_tokens += response.output_tokens
-        self.total_cache_read_tokens += response.cache_read_tokens
-        self.total_cache_creation_tokens += response.cache_creation_tokens
+        self.tokens.add_response(response)
         self._last_input_tokens = response.input_tokens
         self._llm_call_count += 1
 

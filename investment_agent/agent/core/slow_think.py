@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import logging
-from typing import AsyncGenerator, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
 
 from ..prompts import SLOW_THINK_PROMPT
 
@@ -109,16 +109,12 @@ class SlowThinkStrategy:
         temperature: float | None = None,
         max_single_turn_output_tokens: int | None = None,
         slow_think_max_tokens: int = 512,
-        total_input_tokens: int = 0,
-        total_output_tokens: int = 0,
-        total_cache_read_tokens: int = 0,
-        total_cache_creation_tokens: int = 0,
-    ) -> tuple[str | None, int, int, int, int]:
+    ) -> tuple[str | None, Any | None]:
         """执行慢思考 LLM 调用。
 
         Returns:
-            (reflection_text | None, new_total_input, new_total_output,
-             new_cache_read, new_cache_creation)
+            (reflection_text | None, response | None)。
+            调用方负责把 response 计入 TokenMeter（有响应即产生费用）。
         """
         self._last_slow_think_step = step
         self._tool_switches = 0  # 反思后重置
@@ -152,19 +148,11 @@ class SlowThinkStrategy:
             else:
                 think_kwargs["max_tokens"] = slow_think_max_tokens
             resp = await provider.chat(**think_kwargs)
-            new_input = total_input_tokens + resp.input_tokens
-            new_output = total_output_tokens + resp.output_tokens
-            new_cache_read = total_cache_read_tokens + resp.cache_read_tokens
-            new_cache_creation = total_cache_creation_tokens + resp.cache_creation_tokens
-            if resp.content:
-                return (
-                    resp.content.strip(),
-                    new_input, new_output, new_cache_read, new_cache_creation,
-                )
+            text = (resp.content or "").strip()
+            return (text or None), resp
         except Exception:
             _log.warning("Slow think failed at step %d", step, exc_info=True)
-
-        return None, total_input_tokens, total_output_tokens, total_cache_read_tokens, total_cache_creation_tokens
+            return None, None
 
     @staticmethod
     def _ensure_cache_on_first_message(msg: dict) -> dict:

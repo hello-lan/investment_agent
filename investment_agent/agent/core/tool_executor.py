@@ -178,19 +178,23 @@ class ToolExecutor:
         yield {"type": EventType.TOOL_CALL, "tool": tc.name, "input": tc.input}
         t0 = time.monotonic()
         handler = engine.tool_handlers.get(tc.name)
+        is_error = False
         if not handler:
             result = f"Tool '{tc.name}' not found."
+            is_error = True
         else:
             try:
                 result = str(await handler(**tc.input))
             except Exception as e:
                 result = f"Tool error: {e}"
+                is_error = True
         duration_ms = int((time.monotonic() - t0) * 1000)
         yield {
             "type": EventType.TOOL_RESULT,
             "tool": tc.name,
             "output": result,
             "duration_ms": duration_ms,
+            "is_error": is_error,
         }
         tool_results.append({
             "type": EventType.TOOL_RESULT,
@@ -224,7 +228,7 @@ class ToolExecutor:
                 payload["delegate_id"] = prep[1]
             yield payload
 
-        outputs: dict[int, tuple[str, str | None]] = {}
+        outputs: dict[int, tuple[str, str | None, bool]] = {}
         started: dict[int, float] = {}
 
         # prepare 阶段失败的调用：立刻回结果
@@ -232,12 +236,13 @@ class ToolExecutor:
             if not isinstance(prep, str):
                 continue
             _log.info("[Subagent] 执行失败(prepare阶段): %s", prep[:200])
-            outputs[pos] = (prep, None)
+            outputs[pos] = (prep, None, True)
             yield {
                 "type": EventType.TOOL_RESULT,
                 "tool": tc.name,
                 "output": prep,
                 "duration_ms": 0,
+                "is_error": True,
             }
 
         queue: asyncio.Queue = asyncio.Queue()
@@ -261,7 +266,11 @@ class ToolExecutor:
                     "[Subagent:%s] 执行异常: %s", delegate_id, exc, exc_info=True,
                 )
                 await queue.put(
-                    (pos, tc, (f"Tool error: {exc}", delegate_id), delegate_id, None),
+                    (
+                        pos, tc,
+                        (f"Tool error: {exc}", delegate_id, True),
+                        delegate_id, None,
+                    ),
                 )
 
         for pos, (tc, prep) in enumerate(prepared):
@@ -281,8 +290,8 @@ class ToolExecutor:
                     yield event
                     continue
                 pending -= 1
-                result, did = payload
-                outputs[pos] = (result, did)
+                result, did, is_error = payload
+                outputs[pos] = (result, did, is_error)
                 duration_ms = int((time.monotonic() - started[pos]) * 1000)
                 yield {
                     "type": EventType.TOOL_RESULT,
@@ -290,15 +299,14 @@ class ToolExecutor:
                     "output": result,
                     "duration_ms": duration_ms,
                     "delegate_id": did,
+                    "is_error": is_error,
                 }
                 yield {
                     "type": EventType.BUDGET_STATUS,
-                    "total_used": engine.total_input_tokens + engine.total_output_tokens,
+                    "total_used": engine.tokens.total_used,
                     "budget": engine.token_budget,
                     "remaining": (
-                        engine.token_budget
-                        - engine.total_input_tokens
-                        - engine.total_output_tokens
+                        engine.token_budget - engine.tokens.total_used
                     ),
                     "delegate_id": did,
                     "depth": engine.subagent_depth + 1,
@@ -323,6 +331,7 @@ class ToolExecutor:
                 "tool": tc.name,
                 "output": result,
                 "duration_ms": 0,
+                "is_error": True,
             }
             tool_results.append({
                 "type": EventType.TOOL_RESULT,
@@ -332,7 +341,9 @@ class ToolExecutor:
 
         # 回填本段委派的 tool_results（按原始调用顺序）
         for pos, (tc, _prep) in enumerate(prepared):
-            result, _did = outputs.get(pos, ("(子任务未返回结果)", None))
+            result, _did, _is_error = outputs.get(
+                pos, ("(子任务未返回结果)", None, True),
+            )
             tool_results.append({
                 "type": EventType.TOOL_RESULT,
                 "tool_use_id": tc.id,
@@ -342,50 +353,30 @@ class ToolExecutor:
     # ── 子 Agent 执行 ────────────────────────────────────────────────
 
     @staticmethod
-    async def _execute_defined_subagent(
-        engine: "AgentEngine", tc: ToolCall, t0: float,
-    ) -> AsyncGenerator[dict, None]:
-        prepared = await prepare_defined_subagent(engine, tc.name, tc.input)
-        if isinstance(prepared, str):
-            _log.info("[Subagent] 执行失败(prepare阶段): %s", prepared[:200])
-            yield _Value((prepared, None))
-            return
-
-        request, delegate_id = prepared
-        async for event in ToolExecutor._stream_subagent(
-            engine, request, delegate_id, t0,
-        ):
-            yield event
-
-    @staticmethod
     async def _stream_subagent(
         engine: "AgentEngine", request, delegate_id: str, t0: float,
     ) -> AsyncGenerator[dict, None]:
-        billed_before = (
-            getattr(engine, "billed_input_tokens", 0)
-            + getattr(engine, "billed_output_tokens", 0)
-        )
+        billed_before = engine.tokens.billed_input + engine.tokens.billed_output
         _log.info(
             "[Subagent] 开始执行: id=%s name=%s",
             delegate_id, request.definition.get("name"),
         )
 
         result = ""
+        is_error = False
         async for event in run_defined_subagent(engine, request, delegate_id):
             if event["type"] == EventType._DELEGATE_DONE:
                 result = event["result"]
             elif event["type"] == EventType._DELEGATE_ERROR:
                 result = f"子任务执行错误: {event['message']}"
+                is_error = True
             else:
                 yield event
 
-        billed_after = (
-            getattr(engine, "billed_input_tokens", 0)
-            + getattr(engine, "billed_output_tokens", 0)
-        )
+        billed_after = engine.tokens.billed_input + engine.tokens.billed_output
         _log.info(
             "[Subagent] 执行结束: id=%s, tokens_consumed=%d, result_len=%d, duration=%.1fs",
             delegate_id, billed_after - billed_before, len(result),
             time.monotonic() - t0,
         )
-        yield _Value((result, delegate_id))
+        yield _Value((result, delegate_id, is_error))

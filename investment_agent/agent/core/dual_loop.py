@@ -22,19 +22,14 @@ class DualLoopEngine(BaseLoopEngine):
             step, self.max_steps, self.slow_think_interval,
         )
         if trigger:
-            reflection, *token_updates = await self._slow_think.think(
+            reflection, response = await self._slow_think.think(
                 messages, step, self.provider,
                 extract_role_fn=self._extract_role_from_system,
                 temperature=self.temperature,
                 max_single_turn_output_tokens=self.max_single_turn_output_tokens,
                 slow_think_max_tokens=self.SLOW_THINK_MAX_TOKENS,
-                total_input_tokens=self.total_input_tokens,
-                total_output_tokens=self.total_output_tokens,
-                total_cache_read_tokens=self.total_cache_read_tokens,
-                total_cache_creation_tokens=self.total_cache_creation_tokens,
             )
-            (self.total_input_tokens, self.total_output_tokens,
-             self.total_cache_read_tokens, self.total_cache_creation_tokens) = token_updates
+            self.tokens.add_response(response)
 
             if reflection:
                 yield {

@@ -29,12 +29,3 @@ class _Terminal:
     替代旧 dict["_terminal"]。
     """
     event: dict | None
-
-
-@dataclass
-class _Inject:
-    """注入一条消息到对话列表。
-
-    替代旧 dict["_inject"]。
-    """
-    message: dict

@@ -29,6 +29,7 @@ from typing import Any, AsyncGenerator
 from ...config import ROOT_DIR
 from ..constants import EventType
 from ..core.provider import ModelProvider
+from ..core.token_meter import TokenMeter
 from ..paths import safe_dirname
 from ..runner import AgentRunner
 from .host_engine import HostRouter
@@ -204,13 +205,8 @@ class GroupEngine:
         # @ 指定的成员：构造时固定（TaskManager 后续调用 run() 不再传参）
         self._direct_members: list[dict] = self._resolve_direct_members(direct_mentions)
 
-        # token 统计（TaskManager 读取这些字段）
-        self.total_input_tokens = 0
-        self.total_output_tokens = 0
-        self.total_cache_read_tokens = 0
-        self.total_cache_creation_tokens = 0
-        self.billed_input_tokens = 0
-        self.billed_output_tokens = 0
+        # token 统计（TaskManager 读取这些字段，内部统一走 TokenMeter）
+        self.tokens = TokenMeter()
 
         self._llm_calls = 0
         self._tool_calls = 0
@@ -231,6 +227,31 @@ class GroupEngine:
         )
 
     # ── 生命周期 ─────────────────────────────────────────────────
+
+    # 兼容 TaskManager / hooks 读取的旧字段名，内部统一走 TokenMeter
+    @property
+    def total_input_tokens(self) -> int:
+        return self.tokens.input
+
+    @property
+    def total_output_tokens(self) -> int:
+        return self.tokens.output
+
+    @property
+    def total_cache_read_tokens(self) -> int:
+        return self.tokens.cache_read
+
+    @property
+    def total_cache_creation_tokens(self) -> int:
+        return self.tokens.cache_creation
+
+    @property
+    def billed_input_tokens(self) -> int:
+        return self.tokens.billed_input
+
+    @property
+    def billed_output_tokens(self) -> int:
+        return self.tokens.billed_output
 
     def interrupt(self) -> None:
         self._interrupt.set()
@@ -922,49 +943,23 @@ class GroupEngine:
     def _absorb_response(self, resp) -> None:
         if resp is None:
             return
-        self.total_input_tokens += int(getattr(resp, "input_tokens", 0) or 0)
-        self.total_output_tokens += int(getattr(resp, "output_tokens", 0) or 0)
-        self.total_cache_read_tokens += int(getattr(resp, "cache_read_tokens", 0) or 0)
-        self.total_cache_creation_tokens += int(
-            getattr(resp, "cache_creation_tokens", 0) or 0
-        )
+        self.tokens.add_response(resp)
 
     def _absorb_child_engine(self, engine) -> None:
         if engine is None:
             return
-        self.total_input_tokens += int(
-            getattr(engine, "total_input_tokens", 0) or 0
-        ) + int(getattr(engine, "billed_input_tokens", 0) or 0)
-        self.total_output_tokens += int(
-            getattr(engine, "total_output_tokens", 0) or 0
-        ) + int(getattr(engine, "billed_output_tokens", 0) or 0)
-        self.total_cache_read_tokens += int(
-            getattr(engine, "total_cache_read_tokens", 0) or 0
-        )
-        self.total_cache_creation_tokens += int(
-            getattr(engine, "total_cache_creation_tokens", 0) or 0
-        )
+        self.tokens.absorb(getattr(engine, "tokens", None))
 
     def _done_event(self) -> dict:
-        total_in = self.total_input_tokens
-        total_out = self.total_output_tokens
         return {
             "type": EventType.DONE,
-            "usage": {
-                "input_tokens": total_in,
-                "output_tokens": total_out,
-                "cache_read_tokens": self.total_cache_read_tokens,
-                "cache_creation_tokens": self.total_cache_creation_tokens,
-            },
+            "usage": self.tokens.usage(),
             "stats": {
-                "llm_calls": self._llm_calls,
-                "tool_calls": self._tool_calls,
+                **self.tokens.stats(
+                    llm_calls=self._llm_calls, tool_calls=self._tool_calls,
+                ),
                 "rounds": self._rounds_used,
                 "duration_ms": int((time.monotonic() - self._started_at) * 1000),
-                "cache_hit_ratio": round(
-                    self.total_cache_read_tokens / max(total_in, 1) * 100, 1
-                ),
-                "avg_tokens_per_call": (total_in + total_out) // max(self._llm_calls, 1),
             },
         }
 
@@ -972,12 +967,7 @@ class GroupEngine:
         return {
             "type": EventType.INTERRUPTED,
             "message": "群聊已中断",
-            "usage": {
-                "input_tokens": self.total_input_tokens,
-                "output_tokens": self.total_output_tokens,
-                "cache_read_tokens": self.total_cache_read_tokens,
-                "cache_creation_tokens": self.total_cache_creation_tokens,
-            },
+            "usage": self.tokens.usage(),
         }
 
     @staticmethod

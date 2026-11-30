@@ -38,8 +38,8 @@ class SafetyChecker:
                 stop_event={"type": "interrupted", "step": step}
             )
 
-        # Token 预算耗尽
-        used = engine.total_input_tokens + engine.total_output_tokens
+        # Token 预算耗尽（只算本引擎自身，子 Agent 用量走 billed_* 不影响预算）
+        used = engine.tokens.own_used
         if used >= engine.token_budget:
             return SafetyCheckResult(
                 stop_event={

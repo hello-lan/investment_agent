@@ -18,7 +18,7 @@ from .context.runtime_compressor import CompressRuntimeCompressor, NoOpRuntimeCo
 from .core.base_loop import BaseLoopEngine
 from .core.loop_factory import create_loop_engine
 from .paths import session_offload_dir, subagent_tmp_dir
-from .protocols import ExecutionLoop, LifecycleHooks, Storage
+from .protocols import LifecycleHooks, Storage
 from .registry_container import AgentRegistry
 from .skills.dependency import expand_with_dependencies
 from .tools.access_policy import AccessPolicy
@@ -30,7 +30,6 @@ class AgentRunner:
 
     依赖（构造注入）:
         storage:  持久化实现 (Storage 协议)
-        execution: LLM 执行策略，默认 DualLoopEngine
         context:   上下文管理策略，默认 TokenBudgetManager
     """
 
@@ -39,11 +38,9 @@ class AgentRunner:
     def __init__(
         self,
         storage: Storage,
-        execution: ExecutionLoop | None = None,
         context: ContextManager | None = None,
     ):
         self._storage = storage
-        self._execution = execution
         self._context = context
         # 运行时状态
         self._config: AgentRunConfig | None = None
@@ -157,6 +154,7 @@ class AgentRunner:
             system_prompt=engine.system_prompt,
             tools=engine.tools,
             messages=messages,
+            risk_levels=getattr(engine, "tool_risk_levels", None),
         )
         self._context_result = result
 
@@ -168,6 +166,7 @@ class AgentRunner:
             for name in list(engine.tool_handlers):
                 if name not in kept_names:
                     del engine.tool_handlers[name]
+                    engine.tool_risk_levels.pop(name, None)
 
         # 3. 触发 context_budget hook
         if hooks and hasattr(hooks, "on_context_budget"):
@@ -353,7 +352,9 @@ class AgentRunner:
             from .tools.run_command import RunCommandTool  # 延迟导入避免循环依赖
             run_tool = RunCommandTool()
             run_tool.access_policy = policy
-            engine.register_tool(run_tool.schema, run_tool.run)
+            engine.register_tool(
+                run_tool.schema, run_tool.run, risk_level=run_tool.risk_level,
+            )
 
         # run_command 需要独立实例 + AccessPolicy（每个会话独立策略）
         allowed_tools = allowed_tools - {"run_command"}
@@ -363,6 +364,7 @@ class AgentRunner:
             tool = registry.get_tool(tool_schema["name"])
             if not tool:
                 continue
+            risk = getattr(tool, "risk_level", 0)
 
             # Skill 工具加闭包过滤，只允许访问已启用的技能
             if tool.name == "Skill" and config.skills:
@@ -370,9 +372,9 @@ class AgentRunner:
                 filtered_run = make_filtered_skill_runner(
                     set(all_skill_names), tool.run,
                 )
-                engine.register_tool(tool_schema, filtered_run)
+                engine.register_tool(tool_schema, filtered_run, risk_level=risk)
             else:
-                engine.register_tool(tool_schema, tool.run)
+                engine.register_tool(tool_schema, tool.run, risk_level=risk)
 
         # 注册用户定义 Subagent 为动态工具（TaskTool 语义，handler 由 ToolExecutor 拦截）
         from .core.subagent_runtime import build_subagent_tool_schema
@@ -383,7 +385,9 @@ class AgentRunner:
         for sa in mounted:
             if not sa.get("name"):
                 continue
-            engine.register_tool(build_subagent_tool_schema(sa), _subagent_placeholder)
+            engine.register_tool(
+                build_subagent_tool_schema(sa), _subagent_placeholder, risk_level=1,
+            )
 
         from .tools.http_retrieve import mount_retrieve_tools
         mount_retrieve_tools(engine, allowed_tools)
@@ -399,7 +403,9 @@ class AgentRunner:
         if plan_mode:
             from .tools.propose_plan import PLAN_MODE_PROMPT, ProposePlanTool
             plan_tool = ProposePlanTool(session_id)
-            engine.register_tool(plan_tool.schema, plan_tool.run)
+            engine.register_tool(
+                plan_tool.schema, plan_tool.run, risk_level=plan_tool.risk_level,
+            )
             engine._system_prompt += PLAN_MODE_PROMPT
             engine._prompt_builder = None
         return engine

@@ -64,8 +64,13 @@ class ContextManager:
     async def prepare(
         self, system_prompt: str, tools: list[dict],
         messages: list[dict],
+        risk_levels: dict[str, int] | None = None,
     ) -> ContextResult:
-        """处理上下文预算，返回可直接供 engine.run() 使用的 ContextResult。"""
+        """处理上下文预算，返回可直接供 engine.run() 使用的 ContextResult。
+
+        risk_levels: 工具名 → 风险等级（L0 只读 … L4 高危）。预算不足时按等级
+        升序保留，优先保住只读工具。缺省视为全部 L0。
+        """
         warnings: list[str] = []
 
         # 1. system prompt budget
@@ -74,7 +79,7 @@ class ContextManager:
             warnings.append(sys_warn)
 
         # 2. tools budget
-        kept_tools, tools_tokens, tools_warn = self._fit_tools(tools)
+        kept_tools, tools_tokens, tools_warn = self._fit_tools(tools, risk_levels)
         if tools_warn:
             warnings.append(tools_warn)
 
@@ -126,12 +131,18 @@ class ContextManager:
         trimmed = self._trim_system(prompt, self.system_max)
         return trimmed, count_system_tokens(trimmed), "system_prompt_trimmed"
 
-    def _fit_tools(self, tools: list[dict]) -> tuple[list[dict], int, str | None]:
+    def _fit_tools(
+        self, tools: list[dict], risk_levels: dict[str, int] | None = None,
+    ) -> tuple[list[dict], int, str | None]:
         tokens = count_tool_tokens(tools)
         if tokens <= self.tools_max:
             return list(tools), tokens, None
-        # 按风险等级升序，L0 只读工具优先保留，高风险的先剔除
-        sorted_tools = sorted(tools, key=lambda t: t.get("risk_level", 0))
+        # 按风险等级升序，L0 只读工具优先保留，高风险的先剔除。
+        # 等级由引擎在 register_tool 时记录（schema 本身不含 risk_level）。
+        levels = risk_levels or {}
+        sorted_tools = sorted(
+            tools, key=lambda t: levels.get(t.get("name", ""), 0),
+        )
         kept, total = [], 0
         for t in sorted_tools:
             tt = count_tool_tokens([t])

@@ -11,7 +11,7 @@ from typing import Any, AsyncGenerator, Protocol
 class ExecutionLoop(Protocol):
     """LLM 执行策略接口。
 
-    当前实现：agent/core/engine.py 的 AgentEngine（双循环模式）。
+    当前实现：agent/core/base_loop.py 的 BaseLoopEngine（模板方法 + 双循环子类）。
     可替换为 Tree-of-Thought、ReAct 等其他执行策略。
 
     system_prompt / tools / provider 等在构造时注入，
@@ -50,6 +50,7 @@ class ContextManagerProtocol(Protocol):
         system_prompt: str,
         tools: list[dict],
         messages: list[dict],
+        risk_levels: dict[str, int] | None = None,
     ) -> Any:
         """处理上下文预算，返回 ContextResult。
 
@@ -63,6 +64,8 @@ class ContextManagerProtocol(Protocol):
         - total_tokens: int
         - model_max_tokens: int
         - warnings: list[str]
+
+        risk_levels: 工具名 → 风险等级，预算不足时优先保留低风险工具。
         """
         ...
 

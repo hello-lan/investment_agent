@@ -139,13 +139,7 @@ def _forward_event(
 
 def _sync_tokens_from(target, source) -> None:
     """将子引擎用量记入父引擎的 billed_*（费用统计），不占用父 token_budget。"""
-    target.billed_input_tokens = getattr(target, "billed_input_tokens", 0) + source.total_input_tokens
-    target.billed_output_tokens = getattr(target, "billed_output_tokens", 0) + source.total_output_tokens
-    # 子引擎自身也可能带有再委派的 billed_*
-    target.billed_input_tokens += getattr(source, "billed_input_tokens", 0)
-    target.billed_output_tokens += getattr(source, "billed_output_tokens", 0)
-    target.total_cache_read_tokens += source.total_cache_read_tokens
-    target.total_cache_creation_tokens += source.total_cache_creation_tokens
+    target.tokens.absorb(getattr(source, "tokens", None))
 
 
 def _build_user_prompt(request: DefinedSubagentRequest) -> str:
@@ -382,7 +376,9 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
         WriteFileTool(scope),
     ):
         if tool.name in tool_names:
-            child.register_tool(tool.schema, tool.run)
+            child.register_tool(
+                tool.schema, tool.run, risk_level=getattr(tool, "risk_level", 0),
+            )
             tool_names.discard(tool.name)
 
     if "run_python_script" in tool_names:
@@ -390,7 +386,9 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
             allowed_skill_names=all_skill_names,
             scope=scope,
         )
-        child.register_tool(py_tool.schema, py_tool.run)
+        child.register_tool(
+            py_tool.schema, py_tool.run, risk_level=py_tool.risk_level,
+        )
         tool_names.discard("run_python_script")
 
     if "run_command" in tool_names:
@@ -398,7 +396,9 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
         policy = AccessPolicy.for_agent(str(ROOT_DIR), all_skill_names)
         run_tool.access_policy = policy
         child._system_prompt += policy.prompt_section()
-        child.register_tool(run_tool.schema, run_tool.run)
+        child.register_tool(
+            run_tool.schema, run_tool.run, risk_level=run_tool.risk_level,
+        )
         tool_names.discard("run_command")
 
     from ..tools.http_retrieve import mount_retrieve_tools
@@ -408,7 +408,9 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
     if skill_names:
         skill_tool = SkillTool()
         filtered_run = make_filtered_skill_runner(set(all_skill_names), skill_tool.run)
-        child.register_tool(skill_tool.schema, filtered_run)
+        child.register_tool(
+            skill_tool.schema, filtered_run, risk_level=skill_tool.risk_level,
+        )
         child._allowed_skill_names = set(all_skill_names)
         for name in skill_names:
             skill = skill_registry.get(name)
@@ -425,7 +427,9 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
         for child_name, sa in children.items():
             if child_name in child.tool_handlers:
                 continue
-            child.register_tool(build_subagent_tool_schema(sa), _delegation_placeholder)
+            child.register_tool(
+                build_subagent_tool_schema(sa), _delegation_placeholder, risk_level=1,
+            )
         child._mounted_subagents_by_name = dict(children)
         child._mounted_subagent_names = set(children)
         child._prompt_builder = None
@@ -454,7 +458,7 @@ async def prepare_defined_subagent(
             f"错误：已达到最大委派深度 {engine.max_subagent_depth}，无法创建子Agent"
         )
 
-    parent_used = engine.total_input_tokens + engine.total_output_tokens
+    parent_used = engine.tokens.own_used
     if parent_used >= engine.token_budget:
         return (
             f"错误：父 Agent token 预算已耗尽 ({parent_used}/{engine.token_budget})，"
