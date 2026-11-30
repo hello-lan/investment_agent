@@ -37,28 +37,48 @@ from pathlib import Path
 
 # 每块：主表标题、额外必读页标题、附注优先级（越靠前越先占预算，超出预算的只进索引）
 #
-# 资产负债表按「资产端 / 负债权益端」拆成两个块：主表是同一张合并资产负债表，
-# 但附注优先级各自独立。两侧是两个独立执行单元，各读自己那份 notes，
-# 不再让两个执行单元都读同一份全表附注（那会把单块上下文顶到压缩阈值以上）。
+# 资产负债表按「流动资产 / 非流动资产 / 负债权益」拆成三个块：主表是同一张合并资产负债表，
+# 但附注优先级各自独立。三块是三个独立执行单元，各读自己那份 notes，
+# 不再让执行单元读同一份全表附注（那会把单块上下文顶到压缩阈值以上）。
 _BS_STATEMENTS = ["合并资产负债表"]
 
-# 资产端：按风险权重排序，前 7 页占预算，其余按主文件附注索引回查
-_BS_NOTES_ASSETS = [
+# 流动资产端：按风险权重排序，预算内的页优先摘录，其余按主文件附注索引回查。
+# 顺序即优先级：货币资金 / 应收 / 存货 / 受限资产 最靠前，
+# 长尾科目（合同资产、其他流动资产、持有待售）只在预算有剩余时才会被摘录。
+_BS_NOTES_CURRENT = [
     "货币资金",
     "应收账款",
+    "应收票据",
     "存货",
     "所有权或使用权受到限制的资产",
-    "固定资产",
-    "在建工程",
-    "商誉",
     "其他应收款",
     "预付款项",
+    "合同资产",
+    "交易性金融资产",
+    "应收款项融资",
+    "其他流动资产",
+    "持有待售资产",
+]
+
+# 非流动资产端：先减值高发项（商誉 / 在建工程 / 固定资产）与长投，再长尾科目。
+_BS_NOTES_NONCURRENT = [
+    "商誉",
+    "在建工程",
+    "固定资产",
     "无形资产",
     "长期股权投资",
-    "其他流动资产",
-    "应收款项融资",
-    "交易性金融资产",
+    "长期应收款",
+    "所有权或使用权受到限制的资产",
+    "递延所得税资产",
+    "工程物资",
+    "其他非流动资产",
+    "投资性房地产",
     "使用权资产",
+    "长期待摊费用",
+    "生物资产",
+    "债权投资",
+    "其他债权投资",
+    "其他权益工具投资",
 ]
 
 # 负债与权益端：先成本与杠杆（借款），再拖欠与税费，最后或有与权益工具
@@ -77,10 +97,15 @@ _BS_NOTES_LIABILITIES = [
 ]
 
 BLOCK_SPECS: dict[str, dict] = {
-    "balance_sheet_assets": {
+    "balance_sheet_assets_current": {
         "statements": _BS_STATEMENTS,
         "extras": [],
-        "notes": _BS_NOTES_ASSETS,
+        "notes": _BS_NOTES_CURRENT,
+    },
+    "balance_sheet_assets_noncurrent": {
+        "statements": _BS_STATEMENTS,
+        "extras": [],
+        "notes": _BS_NOTES_NONCURRENT,
     },
     "balance_sheet_liabilities": {
         "statements": _BS_STATEMENTS,
@@ -124,9 +149,9 @@ BLOCK_SPECS: dict[str, dict] = {
 DEFAULT_MAX_MAIN_CHARS = 9_000
 DEFAULT_MAX_NOTE_CHARS = 22_000
 # 页数上限是单块附注的硬闸门（字符预算是另一道闸门）。
-# 资产负债表拆成资产端 / 负债权益端后，两侧各自按 7 页计，单块不会再背整张表的附注；
-# 包外的科目按主文件文末「附注索引」定向回查，不要靠调大这个值来省读取。
-MAX_NOTE_PAGES = 7
+# 资产负债表拆成流动资产 / 非流动资产 / 负债权益三块后，各块按自己的 9 页计，
+# 单块不会再背整张表的附注；包外的科目按主文件文末「附注索引」定向回查，不要靠调大这个值来省读取。
+MAX_NOTE_PAGES = 9
 MAX_STATEMENT_LINES = 260
 
 ALL_STATEMENTS = [
@@ -136,7 +161,7 @@ ALL_STATEMENTS = [
 ]
 
 # 主表定位兜底：标题抓不到时按「报表行特征词」给页打分
-# 两侧共用同一张合并资产负债表，特征词相同
+# 资产端两侧与负债权益端共用同一张合并资产负债表，特征词相同
 _BS_MARKERS = [
     "货币资金", "应收账款", "存货", "固定资产", "在建工程", "商誉",
     "短期借款", "长期借款", "应付账款", "合同负债",
@@ -144,7 +169,8 @@ _BS_MARKERS = [
 ]
 
 BLOCK_MARKERS: dict[str, list[str]] = {
-    "balance_sheet_assets": _BS_MARKERS,
+    "balance_sheet_assets_current": _BS_MARKERS,
+    "balance_sheet_assets_noncurrent": _BS_MARKERS,
     "balance_sheet_liabilities": _BS_MARKERS,
     "income_statement": [
         "营业总收入", "营业收入", "营业成本", "销售费用", "管理费用",

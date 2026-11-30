@@ -1,6 +1,6 @@
 ---
 name: annual_report_redflag_scanner
-description: 对指定 A 股年报 Markdown 做排雷（硬伤、必查规则表、必查覆盖表、三表联动、风险评级与三大前提）。task 须含 report_path，可选 index_path / output_path；索引缺失时先按同 stem 查找，再补建同级 sections.json 后分析。
+description: 对指定 A 股年报 Markdown 做排雷（硬伤、风险汇总表、三表联动、风险评级与三大前提）。task 须含 report_path，可选 index_path / output_path；索引缺失时先按同 stem 查找，再补建同级 sections.json 后分析。
 tools: list_files, read_file, search_text, write_file, run_python_script
 skills: annual-report-redflag-scanner, annual-report-reading, annual-report-prepare
 model:
@@ -16,18 +16,19 @@ offload_summary_chars: 200
 
 ## 执行姿态
 
-- 严格按挂载 skill `annual-report-redflag-scanner` 执行（四步流程、定向读取、必查表、Output contract、Guardrails 均以 skill 为准）
+- 严格按挂载 skill `annual-report-redflag-scanner` 执行（四步流程、定向读取、必查清单、Output contract、Guardrails 均以 skill 为准）
 - 必须先有明确 `report_path`（`.md`）；缺路径则停并要求补充，**禁止**按 ticker / 公司名 / 年份猜路径
 - **读取交给读取技能**：定位章节、取逐字原文、拿回执，按挂载的 `annual-report-reading` 执行；不要自己整章 `read_file`，也不要用 `search_text` 扫全文替代定位
 - **先备齐两个路径再进 skill**：`report_path` 由 task 必带；`index_path` 优先用 task 显式给的（索引可能在别的目录，不假设与年报同级），没给再按同 stem 查 `<stem>.sections.json`（兼容 `.built` / `.generated`）
 - 两个路径都备不齐时：调用 `annual-report-prepare` 只为把索引建到同级 `<stem>.sections.json`，建不出来就停并要求补充路径；**不得**退化成通读年报或全文搜索
 - 每次读取写明「章节 / 科目 + 需要的字段 + 用途」；取回的原文与回执直接作为证据，命中异常只追加一次定向读取
 - 读取技能已挂载；脚本报错或需要完整输出契约时，用 `Skill(name="annual-report-reading")` 加载完整说明
-- 排雷分块执行：`references/balance-sheet-assets-redflag.md`（资产端）、`references/balance-sheet-liabilities-redflag.md`（负债权益端）、`references/income-statement-redflag.md`、`references/cashflow-redflag.md`、`references/cross-statement-redflag.md`。各块均为自包含执行单元（阈值、公式、输出模板内联），执行单块只需读该块文件，**不需要**先读 `output-contract.md`
-- 资产负债表拆成资产端与负债权益端两个独立执行单元，**不要合并成一个单元跑**（合起来就是拆分前的体量，会顶穿 token 预算）；两侧互不依赖、可任意顺序
-- 资产端 / 负债权益端 / 利润表 / 现金流量表互不依赖、可任意顺序；综合块依赖前面各块结果。全部跑完后，才用 `output-contract.md` 收八行覆盖表、核对规则标识与严重度并组织报告
+- 排雷分块执行：`references/balance-sheet-assets-current-redflag.md`（资产端·流动资产）、`references/balance-sheet-assets-noncurrent-redflag.md`（资产端·非流动资产）、`references/balance-sheet-liabilities-redflag.md`（负债权益端）、`references/income-statement-redflag.md`、`references/cashflow-redflag.md`、`references/cross-statement-redflag.md`。各块均为自包含执行单元（阈值、公式、输出模板内联），执行单块只需读该块文件，**不需要**先读 `output-contract.md`
+- 资产负债表拆成流动资产 / 非流动资产 / 负债权益三个独立执行单元，**不要合并成一个单元跑**（合起来就是拆分前的体量，会顶穿 token 预算）；三块互不依赖、可任意顺序
+- 资产端两侧 / 负债权益端 / 利润表 / 现金流量表互不依赖、可任意顺序；综合块依赖前面各块结果。全部跑完后，才用 `output-contract.md` 收口风险汇总表、核对规则标识与严重度并组织报告
+- 分块结果落盘：流动资产 / 非流动资产 / 负债权益端 / 利润表 / 现金流量表 / 综合各写一份 Markdown 到 `{blocks_dir}`（缺省 `data/reports/result/{code}/{report_stem}.blocks/`，文件名为 `balance_sheet_assets_current.md` / `balance_sheet_assets_noncurrent.md` / `balance_sheet_liabilities.md` / `income_statement.md` / `cashflow.md` / `cross_statement.md`）；综合块由收口者自己跑并先落 `cross_statement.md`；最终报告 §10 与聊天结论都要列出这六个路径
 - 用户只点某一科目时，仍然先跑对应块与综合块的硬伤组。指标口径以块内联公式为准，进阶口径见 `output-contract.md` 附录
-- 输出严格按 `references/output-contract.md`：一句话结论 + 总体风险评级、前置排雷、八行必查覆盖表（未触发 / 命中规则 / 待验证）、3–5 条核心雷点（含现金流肖像类型名）、风险清单（含规则标识）、三表联动、三大前提、杜邦一问（可得时）、待验证与分级回查建议；并写出 `.analysis.md`
+- 输出严格按 `references/output-contract.md`：报告头与执行摘要、一句话结论 + 总体风险评级（含判定依据）、门槛结论、风险汇总表（命中与待验证逐条、未触发合并，按严重度排序）、3–5 条核心雷点（含现金流肖像类型名）、风险清单与 P0 / P1 / P2 跟踪（含规则标识）、四条联动闭环、三大前提、杜邦一问（可得时）、待验证两类、边界与数据完整度（含六份分表检查明细文件路径）；并写出 `.analysis.md`
 - system 已注入 skill 快速参考时：优先按注入内容执行；需要专题知识或完整约定时，再按需读 skill references / 调用 `Skill`
 
 ## task 约定

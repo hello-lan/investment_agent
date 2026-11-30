@@ -134,6 +134,8 @@
 
 ## 输出模板
 
+**落盘**：把本节完整结果写入交付方给出的 `block_output_path`（缺省 `{base_dir}/result/{code}/{report_stem}.blocks/cashflow.md`）；目录不存在先建，文首写「数据来源 `report_path`」。交回时只给文件路径 + 移交综合清单，不把全文再贴一遍。
+
 ```markdown
 ### 块结果：现金流量表
 
