@@ -31,8 +31,11 @@ class CompressRuntimeCompressor(RuntimeCompressor):
     messages[0]（原始用户问题）始终完整保留。
 
     tool_result 处理：
-    - 有 offloader 且内容超阈值 → 卸载到文件，替换为摘要+路径占位符
+    - 有 offloader 且内容超过「该工具的阈值」→ 卸载到文件，替换为摘要+路径占位符
     - 否则 → 原样保留（不再截断）
+
+    工具名从 assistant 消息的 tool_use 块（id → name）反查，用于按工具分级阈值：
+    技能规则文档（Skill / read_file）阈值更高，避免执行中途被摘要替换。
     """
 
     def __init__(
@@ -42,6 +45,25 @@ class CompressRuntimeCompressor(RuntimeCompressor):
     ):
         self._keep_recent = keep_recent
         self._offloader = offloader
+
+    @staticmethod
+    def _collect_tool_names(messages: list[dict]) -> dict[str, str]:
+        """tool_use_id → 工具名，供 tool_result 判断按工具阈值。"""
+        names: dict[str, str] = {}
+        for msg in messages:
+            if msg.get("role") != "assistant":
+                continue
+            content = msg.get("content")
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                if (
+                    isinstance(block, dict)
+                    and block.get("type") == "tool_use"
+                    and block.get("id")
+                ):
+                    names[str(block["id"])] = str(block.get("name") or "")
+        return names
 
     async def compress(self, messages: list[dict], current_step: int) -> list[dict]:
         if len(messages) <= 1:
@@ -54,6 +76,7 @@ class CompressRuntimeCompressor(RuntimeCompressor):
             return messages
 
         retain_from = assistant_indices[-(self._keep_recent)]
+        tool_names = self._collect_tool_names(messages)
 
         trimmed = []
         for i, msg in enumerate(messages):
@@ -81,7 +104,11 @@ class CompressRuntimeCompressor(RuntimeCompressor):
                     b = dict(block)
                     if block.get("type") == "tool_result":
                         raw = str(block.get("content", ""))
-                        if self._offloader and self._offloader.should_offload(raw):
+                        tool_name = tool_names.get(str(block.get("tool_use_id") or ""))
+                        if (
+                            self._offloader
+                            and self._offloader.should_offload(raw, tool_name)
+                        ):
                             b["content"] = await self._offloader.offload(raw)
                         # 小内容原样保留，不再截断
                     new_blocks.append(b)
