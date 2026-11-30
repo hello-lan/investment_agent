@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Callable
 
+from ..constants import event_depth
+
 
 # ── 各事件类型的 detail 构建函数 ─────────────────────────────────────
 
@@ -151,7 +153,7 @@ _DETAIL_BUILDERS: dict[str, Callable[[dict], dict]] = {
 
 
 def _build_sub_detail(event_type: str, event: dict) -> dict | None:
-    """构建子Agent事件（前缀 "sub_"）的 trace_detail。"""
+    """构建委派层事件（depth >= 1）的 trace_detail。"""
     base: dict = {"delegate_id": event.get("delegate_id")}
     if event.get("parent_delegate_id"):
         base["parent_delegate_id"] = event.get("parent_delegate_id")
@@ -159,12 +161,12 @@ def _build_sub_detail(event_type: str, event: dict) -> dict | None:
         base["label"] = event.get("label")
     base["depth"] = event.get("depth")
     base["agent_type"] = event.get("agent_type")
-    if "agent_start" in event_type:
+    if event_type == "agent_start":
         preview = event.get("task_preview")
         if preview:
             base["task_preview"] = str(preview)[:200]
         return base
-    if "agent_end" in event_type:
+    if event_type == "agent_end":
         base["status"] = event.get("status")
         base["duration_ms"] = event.get("duration_ms")
         if event.get("error"):
@@ -173,18 +175,18 @@ def _build_sub_detail(event_type: str, event: dict) -> dict | None:
         if preview:
             base["result_preview"] = str(preview)[:200]
         return base
-    if "tool_call" in event_type:
+    if event_type == "tool_call":
         return {**base, "tool": event.get("tool"), "input": event.get("input")}
-    if "tool_result" in event_type:
+    if event_type == "tool_result":
         return {
             **base,
             "tool": event.get("tool"),
             "output": str(event.get("output", ""))[:500],
             "duration_ms": event.get("duration_ms"),
         }
-    if "error" in event_type:
+    if event_type == "error":
         return {**base, "message": event.get("message")}
-    if "budget_status" in event_type:
+    if event_type == "budget_status":
         return {
             **base,
             "total_used": event.get("total_used"),
@@ -192,15 +194,15 @@ def _build_sub_detail(event_type: str, event: dict) -> dict | None:
             "remaining": event.get("remaining"),
             "round": event.get("round"),
         }
-    if "slow_think" in event_type:
+    if event_type == "slow_think":
         return {**base, "message": event.get("message") or event.get("content")}
-    if "context_trim" in event_type:
+    if event_type == "context_trim":
         return {**base, "step": event.get("step")}
-    if "interrupted" in event_type:
+    if event_type == "interrupted":
         return {**base, "message": event.get("message")}
-    if "llm_request" in event_type:
+    if event_type == "llm_request":
         return {**base, "step": event.get("step"), "messages": event.get("messages")}
-    if "llm_response" in event_type:
+    if event_type == "llm_response":
         return {
             **base,
             "step": event.get("step"),
@@ -215,23 +217,35 @@ def _build_sub_detail(event_type: str, event: dict) -> dict | None:
     return None
 
 
+# 群聊层 / 全局生命周期事件：始终走专属构建器，不受深度路由影响
+_TABLE_OWNED_TYPES = frozenset({
+    "round_start",
+    "group_notice",
+    "route",
+    "member_turn_start",
+    "member_turn_end",
+    "host_message",
+    "done",
+    "step_start",
+    "plan_ready",
+})
+
+
 def build_trace_detail(event_type: str, event: dict) -> dict | None:
     """从引擎事件构建可观测性 trace_detail 字典。
 
-    Args:
-        event_type: 事件类型字符串（如 "tool_call", "sub_tool_result" 等）
-        event: 引擎 yield 的事件字典
-
-    Returns:
-        trace_detail 字典，或 None（该事件类型无需记录 trace）
+    层级由 ``depth`` 字段表达（0/缺省 = 主引擎，>=1 = 子Agent），
+    不再通过 ``sub_`` 前缀编码。
     """
+    # 委派层事件：用带 delegate_id / depth 的专用构建器
+    if event_type not in _TABLE_OWNED_TYPES and event_depth(event) > 0:
+        detail = _build_sub_detail(event_type, event)
+        if detail is not None:
+            return detail
+
     # 普通事件：查 dispatch table
     builder = _DETAIL_BUILDERS.get(event_type)
     if builder is not None:
         return builder(event)
-
-    # 子Agent事件：通过前缀 "sub_" 识别
-    if event_type.startswith("sub_"):
-        return _build_sub_detail(event_type, event)
 
     return None

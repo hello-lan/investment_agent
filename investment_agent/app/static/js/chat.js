@@ -2285,6 +2285,12 @@ function _connectToStream(taskId, state){
   return es;
 }
 
+function _isDelegatedEvent(ev){
+  // depth >= 1 表示子Agent / 群成员内部事件；主引擎派发委派的
+  // tool_call/tool_result 只带 delegate_id、不带 depth，仍属主层。
+  return !!(ev && Number(ev.depth) > 0);
+}
+
 function _handleStreamEvent(ev, state){
   const { getState, setState } = state;
   const s = getState();
@@ -2325,29 +2331,59 @@ function _handleStreamEvent(ev, state){
   // 成员事件：只在该 delegate_id 已有成员气泡时接管，避免影响单 Agent 的子 Agent 渲染
   const _ms = s.memberStates[ev.delegate_id];
   if (_ms){
-    if (_etype.endsWith('sub_text_delta')){
+    if (_etype === 'text_delta'){
       _handleMemberText(s, ev);
       return;
     }
-    if (_etype.endsWith('sub_tool_call')){
+    if (_etype === 'tool_call'){
       _handleMemberToolCall(s, ev);
       return;
     }
-    if (_etype.endsWith('sub_tool_result')){
+    if (_etype === 'tool_result'){
       _handleMemberToolResult(s, ev);
       return;
     }
-    if (_etype.endsWith('sub_slow_think') || _etype.endsWith('slow_think')){
+    if (_etype === 'slow_think'){
       _handleMemberSlowThink(s, ev);
       return;
     }
-    if (_etype === 'sub_error' || _etype.endsWith('sub_error')){
+    if (_etype === 'error'){
       _append('<div class="msg-error">' + escapeHtml(ev.message || '成员执行出错') + '</div>');
       return;
     }
-    if (_etype === 'sub_interrupted' || _etype.endsWith('sub_interrupted')){
+    if (_etype === 'interrupted'){
       return;
     }
+  }
+
+  // 子Agent 内部事件：工具步骤挂到委派节点下，文本/推理只进链路日志
+  if (_isDelegatedEvent(ev)){
+    if (_etype === 'tool_call'){
+      const b = _ensureBlock(s, setState);
+      const spin = b.bodyEl.querySelector('.thinking-inline');
+      if (spin) spin.remove();
+      const toolName = ev.tool || '';
+      _startSubThinkStep(b, s, {
+        tool: toolName,
+        inputSummary: _summarizeToolInput(toolName, ev.input),
+        delegateId: ev.delegate_id || null,
+      });
+    } else if (_etype === 'tool_result'){
+      const b = _ensureBlock(s, setState);
+      const toolName = ev.tool || '';
+      const output = ev.output != null ? String(ev.output) : '';
+      const isError = ev.is_error === true ||
+        /^(Tool error:|错误：|子任务执行错误:)/.test(output);
+      _finishSubThinkStep(b, s, {
+        tool: toolName,
+        detail: output,
+        durationMs: ev.duration_ms,
+        error: isError,
+        delegateId: ev.delegate_id || null,
+      });
+      _scheduleChatFileFocusRefresh();
+    }
+    return;
   }
 
   if (ev.type === 'text_delta'){
@@ -2393,7 +2429,6 @@ function _handleStreamEvent(ev, state){
       durationMs: ev.duration_ms,
       error: isError,
       delegateId: ev.delegate_id || null,
-      delegateId: ev.delegate_id || null,
     });
     s.pendingTool = null;
     _scheduleChatFileFocusRefresh();
@@ -2412,29 +2447,6 @@ function _handleStreamEvent(ev, state){
       detail: ev.content || '',
       kind: 'slow_think',
     });
-  } else if (ev.type === 'sub_tool_call' || (typeof ev.type === 'string' && /(?:^|_)sub_tool_call$/.test(ev.type))){
-    const b = _ensureBlock(s, setState);
-    const spin = b.bodyEl.querySelector('.thinking-inline');
-    if (spin) spin.remove();
-    const toolName = ev.tool || '';
-    _startSubThinkStep(b, s, {
-      tool: toolName,
-      inputSummary: _summarizeToolInput(toolName, ev.input),
-      delegateId: ev.delegate_id || null,
-    });
-  } else if (ev.type === 'sub_tool_result' || (typeof ev.type === 'string' && /(?:^|_)sub_tool_result$/.test(ev.type))){
-    const b = _ensureBlock(s, setState);
-    const toolName = ev.tool || '';
-    const output = ev.output != null ? String(ev.output) : '';
-    const isError = /^(Tool error:|错误：|子任务执行错误:)/.test(output);
-    _finishSubThinkStep(b, s, {
-      tool: toolName,
-      detail: output,
-      durationMs: ev.duration_ms,
-      error: isError,
-      delegateId: ev.delegate_id || null,
-    });
-    _scheduleChatFileFocusRefresh();
   } else if (ev.type === 'plan_ready'){
     _renderPlanCard(_ensureBlock(s, setState), ev);
   } else if (ev.type === 'done'){

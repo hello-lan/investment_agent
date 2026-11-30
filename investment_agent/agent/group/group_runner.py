@@ -27,7 +27,7 @@ import uuid
 from typing import Any, AsyncGenerator
 
 from ...config import ROOT_DIR
-from ..constants import EventType
+from ..constants import EventType, event_depth
 from ..core.engine_registry import engine_registry
 from ..core.provider import ModelProvider
 from ..core.token_meter import TokenMeter
@@ -54,34 +54,28 @@ _MEMBER_FORWARD_TYPES = {
     EventType.BUDGET_STATUS,
 }
 
-# 成员内部再委派的子Agent 事件：去掉 sub_ 前缀后属于下列基础类型时放行。
-# 这些事件不上送聊天前端（只写链路日志），用于还原「成员 → 子Agent → 工具」层级。
+# 成员内部再委派的子Agent 事件：这些基础类型允许透传（只写链路日志，
+# 由 parent_delegate_id 判定为嵌套，不上送聊天前端），用于还原
+# 「成员 → 子Agent → 工具」层级。
 _MEMBER_NESTED_FORWARD_BASES = {
-    "agent_start",
-    "agent_end",
-    "tool_call",
-    "tool_result",
-    "budget_status",
-    "slow_think",
-    "error",
-    "interrupted",
-    "context_trim",
+    EventType.AGENT_START,
+    EventType.AGENT_END,
+    EventType.TOOL_CALL,
+    EventType.TOOL_RESULT,
+    EventType.BUDGET_STATUS,
+    EventType.SLOW_THINK,
+    EventType.ERROR,
+    EventType.INTERRUPTED,
+    EventType.CONTEXT_TRIM,
 }
-
-
-def _nested_forward_base(event_type: str) -> str:
-    """剥掉所有 sub_ 前缀，得到子Agent事件的基础类型。"""
-    base = event_type or ""
-    while base.startswith("sub_"):
-        base = base[len("sub_"):]
-    return base
 
 
 def _should_forward_member_event(event_type: str) -> bool:
     """成员事件是否需要在链路日志中透传。"""
-    if event_type in _MEMBER_FORWARD_TYPES:
-        return True
-    return _nested_forward_base(event_type) in _MEMBER_NESTED_FORWARD_BASES
+    return (
+        event_type in _MEMBER_FORWARD_TYPES
+        or event_type in _MEMBER_NESTED_FORWARD_BASES
+    )
 
 
 _MAX_MEMBER_CONTEXT_CHARS = 60_000
@@ -328,7 +322,7 @@ class GroupEngine:
                     "max_rounds": self.max_rounds,
                 }
                 yield {
-                    "type": "route",
+                    "type": EventType.ROUTE,
                     "round": round_no,
                     "speaker": HOST_SPEAKER,
                     "speaker_name": self.host_name,
@@ -399,7 +393,7 @@ class GroupEngine:
             if final_text:
                 await self._emit_and_save_host(final_text)
                 yield {
-                    "type": "host_message",
+                    "type": EventType.HOST_MESSAGE,
                     "speaker": HOST_SPEAKER,
                     "speaker_name": self.host_name,
                     "content": final_text,
@@ -441,12 +435,13 @@ class GroupEngine:
             speaker_name = member.get("name") or speaker
             avatar = member.get("avatar") or ""
             starts.append({
-                "type": "member_turn_start",
+                "type": EventType.MEMBER_TURN_START,
                 "round": round_no,
                 "speaker": speaker,
                 "speaker_name": speaker_name,
                 "avatar": avatar,
                 "delegate_id": delegate_id,
+                "depth": 1,
                 "instruction": handoff.get("instruction", ""),
             })
             tasks.append(asyncio.ensure_future(
@@ -501,9 +496,9 @@ class GroupEngine:
                 text_parts=text_parts,
             ):
                 event_type = str(event.get("type") or "")
-                if event_type == "sub_error":
+                if event_type == EventType.ERROR:
                     had_error = True
-                elif event_type == "member_turn_end":
+                elif event_type == EventType.MEMBER_TURN_END:
                     ended = True
                 await queue.put(event)
         except asyncio.CancelledError:
@@ -512,12 +507,13 @@ class GroupEngine:
             _log.exception("群成员执行异常 agent=%s", speaker)
             had_error = True
             await queue.put({
-                "type": "sub_error",
+                "type": EventType.ERROR,
                 "round": round_no,
                 "speaker": speaker,
                 "speaker_name": speaker_name,
                 "avatar": avatar,
                 "delegate_id": delegate_id,
+                "depth": 1,
                 "message": f"成员 {speaker_name} 执行异常：{exc}",
             })
         finally:
@@ -550,12 +546,13 @@ class GroupEngine:
         config = member.get("config")
         if config is None:
             yield {
-                "type": "sub_error",
+                "type": EventType.ERROR,
                 "round": round_no,
                 "speaker": speaker,
                 "speaker_name": speaker_name,
                 "avatar": avatar,
                 "delegate_id": delegate_id,
+                "depth": 1,
                 "message": f"成员 {speaker_name} 缺少运行配置",
             }
             yield self._member_end_event(
@@ -572,6 +569,7 @@ class GroupEngine:
             "speaker_name": speaker_name,
             "avatar": avatar,
             "delegate_id": delegate_id,
+            "depth": 1,
             "budget": member_budget,
             "total_used": 0,
             "remaining": member_budget,
@@ -586,12 +584,13 @@ class GroupEngine:
         except Exception as exc:  # noqa: BLE001
             _log.exception("群成员引擎构建失败 agent=%s", speaker)
             yield {
-                "type": "sub_error",
+                "type": EventType.ERROR,
                 "round": round_no,
                 "speaker": speaker,
                 "speaker_name": speaker_name,
                 "avatar": avatar,
                 "delegate_id": delegate_id,
+                "depth": 1,
                 "message": f"成员 {speaker_name} 初始化失败：{exc}",
             }
             yield self._member_end_event(
@@ -614,23 +613,25 @@ class GroupEngine:
                 if etype == EventType.ERROR:
                     had_error = True
                     yield {
-                        "type": "sub_error",
+                        "type": EventType.ERROR,
                         "round": round_no,
                         "speaker": speaker,
                         "speaker_name": speaker_name,
                         "avatar": avatar,
                         "delegate_id": delegate_id,
+                        "depth": 1,
                         "message": event.get("message", "成员执行失败"),
                     }
                     break
                 if etype == EventType.INTERRUPTED:
                     yield {
-                        "type": "sub_interrupted",
+                        "type": EventType.INTERRUPTED,
                         "round": round_no,
                         "speaker": speaker,
                         "speaker_name": speaker_name,
                         "avatar": avatar,
                         "delegate_id": delegate_id,
+                        "depth": 1,
                     }
                     break
 
@@ -657,12 +658,13 @@ class GroupEngine:
         error: bool = False, round_no: int | None = None,
     ) -> dict:
         return {
-            "type": "member_turn_end",
+            "type": EventType.MEMBER_TURN_END,
             "round": round_no,
             "speaker": speaker,
             "speaker_name": speaker_name,
             "avatar": avatar,
             "delegate_id": delegate_id,
+            "depth": 1,
             "error": error,
         }
 
@@ -672,28 +674,18 @@ class GroupEngine:
         delegate_id: str, round_no: int | None = None,
     ) -> dict:
         out = dict(event)
-        etype = str(event.get("type") or "")
         out["round"] = round_no
         out["speaker"] = speaker
         out["speaker_name"] = speaker_name
         out["avatar"] = avatar
-        if etype.startswith("sub_"):
-            # 成员内部再委派的子Agent：保留自身 delegate_id，挂到成员节点下，
-            # 供链路日志还原「成员 → 子Agent → 工具」层级。
-            out["type"] = etype
-            depth = event.get("depth")
-            try:
-                depth = int(depth) if depth is not None else 1
-            except (TypeError, ValueError):
-                depth = 1
-            out["depth"] = depth + 1
-            out.setdefault("delegate_id", delegate_id)
-            # 已是更深层委派：保留其真实父节点；成员直接派出的子Agent 才挂到成员下
+        # 已有 depth 说明来自成员内部的再委派：
+        # 保留其自身层级与父节点，只把成员标识补上
+        if event_depth(event) > 0:
+            out["depth"] = event_depth(event) + 1
             out.setdefault("parent_delegate_id", delegate_id)
             return out
 
-        # 成员自身事件：类型统一加 sub_ 前缀，depth=1 表示第一层委派单元
-        out["type"] = f"sub_{etype}"
+        # 成员自身事件：depth=1 表示第一层委派单元
         out["delegate_id"] = delegate_id
         out["depth"] = 1
         return out

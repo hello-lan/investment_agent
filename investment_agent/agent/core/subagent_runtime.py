@@ -23,7 +23,7 @@ from typing import AsyncGenerator
 
 from ..config import EngineConfig
 from ..prompts import OFFLOAD_AWARE_PROMPT, defined_subagent_preamble
-from ..constants import EventType, LoopMode
+from ..constants import EventType, LoopMode, event_depth
 from ..paths import safe_dirname
 from ...config import ROOT_DIR
 from .subagent_config import (
@@ -94,44 +94,33 @@ def build_subagent_tool_schema(definition: dict) -> dict:
     }
 
 
-def _strip_sub_prefix(event_type: str) -> tuple[str, int]:
-    """剥掉所有前置 sub_，返回 (基础类型, 层数)。"""
-    count = 0
-    while event_type.startswith("sub_"):
-        event_type = event_type[4:]
-        count += 1
-    return event_type, count
-
-
 def _forward_event(
     event: dict, subagent_id: str, depth: int, label: str = "",
+    parent_delegate_id: str = "",
 ) -> dict | str | None:
+    """给子引擎事件打上委派层级标记，保持 type 为基础语义类型。
+
+    返回 ``EventType.DONE`` / ``EventType.ERROR`` 字符串表示终止信号，
+    None 表示该事件不外传。
+    """
     event_type = event.get("type", "")
-    prefix = "sub_" * depth
 
     if event_type == EventType.DONE:
         return EventType.DONE
     if event_type == EventType.ERROR:
         return EventType.ERROR
 
-    base_type, nested = _strip_sub_prefix(event_type)
-    if nested:
-        # 内层已带层级前缀：按原有层数重拼，避免 sub_sub_sub_ 叠加
-        forwarded = dict(event)
-        forwarded["type"] = f"{'sub_' * nested}{base_type}"
-        forwarded.setdefault("delegate_id", subagent_id)
-        forwarded["parent_delegate_id"] = subagent_id
-        forwarded.setdefault("depth", nested)
-        forwarded.setdefault("agent_type", _SUBAGENT_TYPE)
-        if label:
-            forwarded.setdefault("label", label)
+    forwarded = dict(event)
+    # 更深层（成员内部再委派）事件：保留其真实层级，只补父节点
+    if event_depth(event) > 0:
+        forwarded.setdefault("parent_delegate_id", parent_delegate_id or subagent_id)
         return forwarded
 
-    forwarded = dict(event)
-    forwarded["type"] = f"{prefix}{event_type}"
+    forwarded["depth"] = depth
+    forwarded["agent_type"] = _SUBAGENT_TYPE
+    # delegate_id 已存在说明是「本引擎派发委派」这一动作自身的事件，
+    # 其 delegate_id 指向被派发的子Agent，应保留
     forwarded.setdefault("delegate_id", subagent_id)
-    forwarded.setdefault("depth", depth)
-    forwarded.setdefault("agent_type", _SUBAGENT_TYPE)
     if label:
         forwarded.setdefault("label", label)
     return forwarded
@@ -523,7 +512,6 @@ async def run_defined_subagent(
         label = f"{label}({'、'.join(skill_labels[:2])})"
     if len(label) > 80:
         label = label[:79] + "…"
-    prefix = "sub_" * depth
     result_text = ""
     started_at = time.monotonic()
     status = "ok"
@@ -531,7 +519,7 @@ async def run_defined_subagent(
 
     def _end_event() -> dict:
         return {
-            "type": f"{prefix}agent_end",
+            "type": EventType.AGENT_END,
             "delegate_id": subagent_id,
             "depth": depth,
             "agent_type": _SUBAGENT_TYPE,
@@ -543,7 +531,7 @@ async def run_defined_subagent(
         }
 
     yield {
-        "type": f"{prefix}agent_start",
+        "type": EventType.AGENT_START,
         "delegate_id": subagent_id,
         "depth": depth,
         "agent_type": _SUBAGENT_TYPE,
@@ -564,7 +552,10 @@ async def run_defined_subagent(
                 yield {"type": EventType._DELEGATE_ERROR, "message": error_message}
                 return
             if forwarded is not None:
-                if forwarded["type"] == f"{prefix}text_delta":
+                if (
+                    forwarded["type"] == EventType.TEXT_DELTA
+                    and forwarded.get("delegate_id") == subagent_id
+                ):
                     result_text += event.get("content", "")
                 yield forwarded
     except Exception as e:

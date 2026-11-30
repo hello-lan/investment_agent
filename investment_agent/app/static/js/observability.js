@@ -47,7 +47,14 @@ function shortDelegateId(id) {
 }
 
 function isSubEvent(step) {
-  return !!(step && step.event_type && step.event_type.indexOf('sub_') !== -1);
+  if (!step) return false;
+  var d = stepField(step, 'depth');
+  return d != null && d !== '' && Number(d) > 0;
+}
+
+// 兼容历史 trace：旧数据曾用 sub_sub_agent_start 这类前缀编码层级
+function evtBase(type) {
+  return String(type || '').replace(/^(sub_)+/, '');
 }
 
 function isLlmRequest(eventType) {
@@ -705,11 +712,11 @@ function isMemberBudgetEvent(step) {
 }
 
 function isGroupLifecycleEvent(step) {
-  var et = (step && step.event_type) || '';
+  var et = evtBase(step && step.event_type);
   return et === 'member_turn_start' || et === 'member_turn_end'
-    || et.indexOf('budget_status') !== -1
-    || et.indexOf('agent_start') !== -1
-    || et.indexOf('agent_end') !== -1;
+    || et === 'budget_status'
+    || et === 'agent_start'
+    || et === 'agent_end';
 }
 
 function isGroupTracked(step, memberIds) {
@@ -780,15 +787,15 @@ function summarizeGroup(delegateId, events, ctx, depth) {
   var budget = null, errorMessage = '';
 
   (events || []).forEach(function(s) {
-    var et = s.event_type || '';
+    var et = evtBase(s.event_type);
     if (et === 'member_turn_start' && !startEvent) startEvent = s;
     if (et === 'member_turn_end') endEvent = s;
-    if (et.indexOf('agent_start') !== -1 && !agentStart) agentStart = s;
-    if (et.indexOf('agent_end') !== -1) agentEnd = s;
-    if (et.indexOf('budget_status') !== -1 && isMember) {
+    if (et === 'agent_start' && !agentStart) agentStart = s;
+    if (et === 'agent_end') agentEnd = s;
+    if (et === 'budget_status' && isMember) {
       if (!budget || String(s.created_at || '') > String(budget.created_at || '')) budget = s;
     }
-    if (et.indexOf('error') !== -1 && !errorMessage) {
+    if (et === 'error' && !errorMessage) {
       var ed = parseDetail(s.detail);
       if (ed.message) errorMessage = ed.message;
     }
@@ -1073,6 +1080,8 @@ function buildStepRow(step, inSubcard) {
       var inputStr = typeof detailObj.input === 'string' ? detailObj.input : JSON.stringify(detailObj.input);
       detailText += ' (' + inputStr.slice(0, 80) + (inputStr.length > 80 ? '...' : '') + ')';
     }
+    if (!inSubcard && detailObj.depth != null) detailText += ' | depth=' + detailObj.depth;
+    if (!inSubcard && detailObj.agent_type) detailText += ' ' + agentTypeBadge(detailObj.agent_type);
     rowClass += ' obs-expandable';
     expandHtml = buildSubToolExpand(detailObj, 'input');
   } else if (step.event_type === 'tool_result' && detailObj.tool) {
@@ -1080,6 +1089,8 @@ function buildStepRow(step, inSubcard) {
     if (detailObj.duration_ms != null) {
       hasDuration = true;
     }
+    if (!inSubcard && detailObj.depth != null) detailText += ' | depth=' + detailObj.depth;
+    if (!inSubcard && detailObj.agent_type) detailText += ' ' + agentTypeBadge(detailObj.agent_type);
     rowClass += ' obs-expandable';
     expandHtml = buildSubToolExpand(detailObj, 'output');
   } else if (step.event_type.indexOf('tool_call') !== -1 && detailObj.tool) {
@@ -1496,8 +1507,8 @@ function _setStatusChip(card, status, durationMs, errorMessage) {
 
 function _updateGroupHeader(card, step) {
   var detail = parseDetail(step.detail);
-  var et = step.event_type || '';
-  if (et.indexOf('budget_status') !== -1) {
+  var et = evtBase(step.event_type);
+  if (et === 'budget_status') {
     if (detail.budget == null) return;
     var used = detail.total_used != null ? detail.total_used : 0;
     var text = used > 0
@@ -1511,7 +1522,7 @@ function _updateGroupHeader(card, step) {
     }
     return;
   }
-  if (et.indexOf('agent_start') !== -1) {
+  if (et === 'agent_start') {
     if (detail.label) {
       var labelEl = card.querySelector('.obs-sub-label');
       if (labelEl) { labelEl.textContent = detail.label; labelEl.title = detail.label; }
@@ -1551,7 +1562,7 @@ function _updateGroupHeader(card, step) {
     _setStatusChip(card, detail.error ? 'error' : 'ok', null, '');
     return;
   }
-  if (et.indexOf('agent_end') !== -1) {
+  if (et === 'agent_end') {
     var status = detail.status === 'error' ? 'error' : 'ok';
     var duration = detail.duration_ms != null ? detail.duration_ms : null;
     _setStatusChip(card, status, duration, detail.error || '');
@@ -1564,7 +1575,7 @@ function insertSubStep(taskBody, step) {
   var card = _findSubCard(taskBody, id);
 
   if (!card) {
-    // 非 sub_ 事件（成员轮次 / 成员预算）只有在能确认是成员事件时才建卡，
+    // 只有确认属于委派层（depth>=1）/ 成员轮次 / 成员预算时才建卡，
     // 否则交回调用方当普通行渲染。
     if (!isSubEvent(step) && !isMemberLifecycle(step) && !isMemberBudgetEvent(step)) return false;
     var ctx = {

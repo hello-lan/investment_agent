@@ -33,7 +33,12 @@ No test suite, linting, or type-checking is configured yet.
 - **Slow thinking** (every N steps, default 3): appends a meta-prompt asking the model to reflect on progress and strategy.
 - **Safety guards**: max steps (30), token budget (100k), dead-loop detection (same tool called ≥3 consecutive times; `run_command` is whitelisted from this check), and graceful interruption via `asyncio.Event`.
 
-The engine yields `dict` events (`text_delta`, `tool_call`, `tool_result`, `slow_think`, `done`, `error`, `interrupted`) that `chat.py` serializes into SSE.
+The engine yields `dict` events that `task_manager.py` serializes into SSE.
+
+**Event contract** (`agent/constants.py::EventType`):
+- `type` is always the semantic base type (`text_delta`, `tool_call`, `tool_result`, `slow_think`, `error`, `interrupted`, `agent_start`, `agent_end`, plus group types `round_start`, `route`, `group_notice`, `host_message`, `member_turn_start`, `member_turn_end`). Never encode hierarchy into the type string.
+- Hierarchy is carried by `depth`: absent/`0` = the main engine's own event (including the delegation *dispatch* tool call/result); `>= 1` = an event produced inside a subagent or group member, which also carries `delegate_id` (and `parent_delegate_id` when nested deeper).
+- Both `app/task_manager.py` and `static/js/chat.js` route by `depth`, not by string prefix. `agent/core/events.py::build_trace_detail` maps an event to the `trace_log` detail using the same rule.
 
 ### Multi-model abstraction (`agent/core/provider.py`)
 
@@ -77,9 +82,9 @@ Skills are higher-level analysis capabilities defined by `SKILL.md` files (YAML 
 
 File upload supports `.txt`, `.md`, `.pdf`, `.xlsx`, `.xls`, `.docx`, `.doc` (max 10MB, extracted text capped at 50k chars). PDF uses pdfplumber; Excel uses openpyxl/xlrd; Word uses python-docx.
 
-### Session isolation (`agent/core/session.py`)
+### Session isolation (`agent/core/engine_registry.py`)
 
-A global `_engines: dict[task_id → AgentEngine]` dictionary ensures concurrent users get independent engine instances. Engines are created by `create_engine()`, retrieved by `get_engine()`, and removed by `remove_engine()` after the SSE stream ends.
+`agent/core/engine_registry.py` holds a process-level `engine_registry` (task_id → engine) shared by `AgentRunner` and `GroupAgentRunner`. Engines are registered on `start()`/`setup()`, retrieved via `AgentRunner.get_engine(task_id)`, interrupted via `AgentRunner.interrupt(task_id)`, and removed by `cleanup(task_id)` after the SSE stream ends.
 
 ### Context compression (`agent/context/compressor.py`)
 
