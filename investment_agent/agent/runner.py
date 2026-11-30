@@ -6,7 +6,6 @@ FastAPI 层只需引入此类，注入依赖后调用 start() / setup() / prepar
 from __future__ import annotations
 
 import shutil
-from typing import ClassVar
 
 from .config import AgentRunConfig, EngineConfig
 from .prompts import OFFLOAD_AWARE_PROMPT, OFFLOAD_NO_SHELL
@@ -16,6 +15,7 @@ from .context.manager import ContextManager, ContextResult
 from .context.runtime_compressor import CompressRuntimeCompressor, NoOpRuntimeCompressor
 from .core.base_loop import BaseLoopEngine
 from .core.engine_factory import AgentFactory, EngineRecipe
+from .core.engine_registry import engine_registry
 from .paths import session_offload_dir, subagent_tmp_dir
 from .protocols import LifecycleHooks, Storage
 from .registry_container import AgentRegistry
@@ -31,8 +31,6 @@ class AgentRunner:
         storage:  持久化实现 (Storage 协议)
         context:   上下文管理策略，默认 TokenBudgetManager
     """
-
-    _engines: ClassVar[dict[str, BaseLoopEngine]] = {}
 
     def __init__(
         self,
@@ -84,7 +82,7 @@ class AgentRunner:
             session_id, message, task_id=engine.task_id,
         )
 
-        self._engines[engine.task_id] = engine
+        engine_registry.register(engine)
         return engine.task_id, session_id
 
     async def setup(
@@ -115,7 +113,7 @@ class AgentRunner:
         # 重试的新 task 接管该用户消息
         await self._storage.set_message_task(self._turn_user_message_id, engine.task_id)
 
-        self._engines[engine.task_id] = engine
+        engine_registry.register(engine)
         return engine.task_id, session_id
 
     async def prepare_context(
@@ -128,7 +126,7 @@ class AgentRunner:
 
         供 TaskManager 调用。返回准备好的消息列表。
         """
-        engine = self._engines.get(task_id)
+        engine = engine_registry.get(task_id)
         if not engine:
             return []
 
@@ -189,7 +187,7 @@ class AgentRunner:
 
     def full_messages(self, task_id: str) -> list[dict]:
         """本轮结束时引擎里的完整消息列表（深拷贝）。"""
-        engine = self._engines.get(task_id)
+        engine = engine_registry.get(task_id)
         if not engine:
             return []
         return engine.messages_snapshot()
@@ -200,7 +198,7 @@ class AgentRunner:
 
     def cleanup(self, task_id: str) -> None:
         """移除引擎，释放内存，清理卸载临时文件。"""
-        engine = self._engines.pop(task_id, None)
+        engine = engine_registry.pop(task_id)
         # 清理上下文卸载临时文件
         session_id = engine.session_id if engine else task_id
         shutil.rmtree(session_offload_dir(ROOT_DIR, session_id), ignore_errors=True)
@@ -209,16 +207,12 @@ class AgentRunner:
     @classmethod
     def get_engine(cls, task_id: str) -> BaseLoopEngine | None:
         """获取指定任务的引擎实例。"""
-        return cls._engines.get(task_id)
+        return engine_registry.get(task_id)
 
     @classmethod
     def interrupt(cls, task_id: str) -> bool:
         """中断指定任务的 Agent 执行。"""
-        engine = cls._engines.get(task_id)
-        if engine:
-            engine.interrupt()
-            return True
-        return False
+        return engine_registry.interrupt(task_id)
 
     def create_engine_for_config(
         self,

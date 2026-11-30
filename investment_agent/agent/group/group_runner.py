@@ -28,10 +28,10 @@ from typing import Any, AsyncGenerator
 
 from ...config import ROOT_DIR
 from ..constants import EventType
+from ..core.engine_registry import engine_registry
 from ..core.provider import ModelProvider
 from ..core.token_meter import TokenMeter
 from ..paths import safe_dirname
-from ..runner import AgentRunner
 from .host_engine import HostRouter
 from .member_engine import build_member_engine
 
@@ -1003,7 +1003,6 @@ class GroupAgentRunner:
         self._host_model_name = host_model_name
         self._turn_user_message_id: str | None = None
         self._assistant_content: str = ""
-        self._engines: dict[str, GroupEngine] = {}
 
     # ── AgentRunner 兼容接口 ─────────────────────────────────────
 
@@ -1050,16 +1049,14 @@ class GroupAgentRunner:
             host_model_name=self._host_model_name,
             direct_mentions=mention_agent_ids,
         )
-        self._engines[engine.task_id] = engine
-        # 注册到主引擎表：复用 interrupt / get_engine / cleanup 的既有链路
-        AgentRunner._engines[engine.task_id] = engine  # noqa: SLF001
+        engine_registry.register(engine)
 
         # 用户消息归属本轮 task，便于按 task 导出执行日志
         await self._storage.set_message_task(self._turn_user_message_id, engine.task_id)
         return engine.task_id, session_id
 
     async def prepare_context(self, task_id: str, *, hooks=None) -> list[dict]:
-        engine = self._engines.get(task_id) or AgentRunner.get_engine(task_id)
+        engine = engine_registry.get(task_id)
         if not engine:
             return []
         timeline = await self._storage.load_group_timeline(engine.session_id)
@@ -1084,10 +1081,7 @@ class GroupAgentRunner:
         return []
 
     def cleanup(self, task_id: str) -> None:
-        engine = self._engines.pop(task_id, None) or AgentRunner._engines.pop(  # noqa: SLF001
-            task_id, None
-        )
-        AgentRunner._engines.pop(task_id, None)  # noqa: SLF001
+        engine = engine_registry.pop(task_id)
         session_id = getattr(engine, "session_id", task_id)
         self._cleanup_dir(os.path.join(ROOT_DIR, "data", ".offload"), session_id)
         self._cleanup_dir(

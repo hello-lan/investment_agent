@@ -213,7 +213,7 @@ class TaskManager:
         except Exception:
             logger.exception("Failed to save context snapshot for task %s", task_id)
 
-        # 清理引擎（从 _engines 中移除）
+        # 清理引擎（从注册表中移除）
         try:
             state.runner.cleanup(task_id)
         except Exception:
@@ -232,9 +232,9 @@ class TaskManager:
         asyncio.create_task(self._cleanup_later(task_id))
 
     async def _safe_save_response(self, state: _TaskState) -> None:
-        """安全保存 assistant 回复：直接使用 state 中的信息，不依赖 _engines 查找。
+        """安全保存 assistant 回复：直接使用 state 中的信息，不依赖引擎表查找。
 
-        原 save_response() 通过遍历 _engines 获取 session_id，
+        原 save_response() 通过遍历全局引擎表获取 session_id，
         但引擎可能已被 cleanup 或因取消而不可用。此方法直接使用 state 中保存的信息。
         """
         if not state.accumulated_text:
