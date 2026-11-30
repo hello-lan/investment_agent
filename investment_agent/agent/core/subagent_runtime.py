@@ -183,7 +183,7 @@ def _resolve_dynamic_definition(
     notes: list[str] = []
     name = str(resolved.get("name") or "")
 
-    allowed_skills = set(getattr(parent, "_allowed_skill_names", set()) or set())
+    allowed_skills = set(parent.allowed_skills)
     base_skills = _normalize_name_list(definition.get("skills"))
     requested_skills = _normalize_name_list(tc_input.get("skills"))
     if requested_skills:
@@ -197,7 +197,7 @@ def _resolve_dynamic_definition(
     resolved["skills"] = skills
 
     parent_tools = set(getattr(parent, "tool_handlers", {}) or {})
-    forbidden = set(getattr(parent, "_mounted_subagent_names", set()) or set())
+    forbidden = set(parent.mounted_subagents)
     forbidden.update({"Skill", name})
     base_tools = _normalize_name_list(definition.get("tools"))
     requested_tools = _normalize_name_list(tc_input.get("tools"))
@@ -322,7 +322,7 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
 
     # 可下放的元 Subagent：来自根引擎快照；到达深度上限则不再下放
     child_depth = parent.subagent_depth + 1
-    delegation_defs = dict(getattr(parent, "_delegation_definitions", {}) or {})
+    delegation_defs = dict(parent.delegation_definitions)
     children: dict[str, dict] = (
         dict(delegation_defs) if child_depth < parent.max_subagent_depth else {}
     )
@@ -345,9 +345,8 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
         runtime_compressor=child_compressor,
         subagent_depth=parent.subagent_depth + 1,
     )
-    child._interrupt = parent._interrupt
-    child._delegation_definitions = delegation_defs
-    child._delegation_chain = tuple(request.chain)
+    child.bind_interrupt_event(parent.interrupt_event)
+    child.set_delegation(delegation_defs, request.chain)
 
     skill_names = list(definition.get("skills") or [])
     all_skill_names = expand_with_dependencies(skill_names) if skill_names else []
@@ -366,9 +365,9 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
         workspace_root=artifact_dir,
     )
     include_write = bool(tool_names & {"write_file", "run_command", "run_python_script"})
-    child._system_prompt += scope.main_agent_prompt_section(include_write=include_write)
+    child.append_system_prompt(scope.main_agent_prompt_section(include_write=include_write))
     if include_write:
-        child._system_prompt += _artifact_instruction(request.artifact_path)
+        child.append_system_prompt(_artifact_instruction(request.artifact_path))
     for tool in (
         ListFilesTool(scope),
         ReadFileTool(scope),
@@ -395,7 +394,7 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
         run_tool = RunCommandTool()
         policy = AccessPolicy.for_agent(str(ROOT_DIR), all_skill_names)
         run_tool.access_policy = policy
-        child._system_prompt += policy.prompt_section()
+        child.append_system_prompt(policy.prompt_section())
         child.register_tool(
             run_tool.schema, run_tool.run, risk_level=run_tool.risk_level,
         )
@@ -411,13 +410,13 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
         child.register_tool(
             skill_tool.schema, filtered_run, risk_level=skill_tool.risk_level,
         )
-        child._allowed_skill_names = set(all_skill_names)
+        child.set_allowed_skills(all_skill_names)
         for name in skill_names:
             skill = skill_registry.get(name)
             if skill:
                 child.register_skill(skill)
                 if skill.body:
-                    child._system_prompt += skill_quick_reference(name, skill.body)
+                    child.append_system_prompt(skill_quick_reference(name, skill.body))
 
     # 注册可下放的元 Subagent 为委派工具（TaskTool 语义，handler 由 ToolExecutor 拦截）
     if children:
@@ -430,9 +429,7 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
             child.register_tool(
                 build_subagent_tool_schema(sa), _delegation_placeholder, risk_level=1,
             )
-        child._mounted_subagents_by_name = dict(children)
-        child._mounted_subagent_names = set(children)
-        child._prompt_builder = None
+        child.mount_subagents(children.values())
 
     # 忽略剩余未知工具名
     if tool_names - {"Skill"}:
@@ -448,7 +445,7 @@ async def prepare_defined_subagent(
     engine, tool_name: str, tc_input: dict,
 ) -> tuple[DefinedSubagentRequest, str] | str:
     """准备用户定义 Subagent 请求；失败返回错误字符串。"""
-    definitions = getattr(engine, "_mounted_subagents_by_name", {}) or {}
+    definitions = engine.mounted_subagents
     definition = definitions.get(tool_name)
     if not definition:
         return f"错误：未挂载名为 '{tool_name}' 的 Subagent"
@@ -475,18 +472,14 @@ async def prepare_defined_subagent(
 
     # 防环：链上祖先任务不得重复；本引擎已派任务不得重复
     task_fp = _task_fingerprint(task)
-    chain: tuple[dict, ...] = tuple(getattr(engine, "_delegation_chain", ()) or ())
+    chain: tuple[dict, ...] = engine.delegation_chain
     hit = next((x for x in chain if x.get("task_fp") == task_fp), None)
     if hit:
         return (
             f"错误：任务与祖先 {hit.get('name')}/{hit.get('delegate_id')} 完全相同，"
             f"拒绝递归。请改写成不同输入、不同分块或不同交付范围。"
         )
-    delegated_fps = getattr(engine, "_delegated_task_fps", None)
-    if delegated_fps is None:
-        delegated_fps = set()
-        engine._delegated_task_fps = delegated_fps
-    if task_fp in delegated_fps:
+    if engine.is_task_delegated(task_fp):
         return "错误：本次执行已派出过完全相同的任务，跳过。请合并或改写该任务。"
 
     notes: list[str] = []
@@ -507,7 +500,7 @@ async def prepare_defined_subagent(
             notes.append(artifact_note)
 
     # 所有校验通过后再登记，避免失败调用污染兄弟去重集合
-    delegated_fps.add(task_fp)
+    engine.mark_task_delegated(task_fp)
 
     request = DefinedSubagentRequest(
         definition=definition,

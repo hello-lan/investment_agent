@@ -600,10 +600,7 @@ class GroupEngine:
             return
 
         # 共享中断事件：群聊中断时成员引擎立即停止
-        try:
-            engine._interrupt = self._interrupt  # noqa: SLF001
-        except Exception:
-            pass
+        engine.bind_interrupt_event(self._interrupt)
 
         member_messages = self._build_member_messages(member, handoff)
         had_error = False

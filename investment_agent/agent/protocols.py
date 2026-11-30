@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, AsyncGenerator, Protocol
 
 
@@ -16,6 +18,8 @@ class ExecutionLoop(Protocol):
 
     system_prompt / tools / provider 等在构造时注入，
     run() 仅接收消息列表并逐事件 yield 字典。
+    编排层（runner / subagent_runtime / 群聊）只允许通过下列配置面
+    表达意图，不得读写引擎私有字段。
     """
 
     @property
@@ -29,6 +33,52 @@ class ExecutionLoop(Protocol):
 
     @property
     def total_cache_creation_tokens(self) -> int: ...
+
+    # ── 对外配置面 ──
+
+    def register_tool(self, schema: dict, handler: Any, risk_level: int = 0) -> None: ...
+
+    def register_skill(self, skill: Any) -> None: ...
+
+    def append_system_prompt(self, text: str) -> None:
+        """向基础 system prompt 追加一段说明。"""
+        ...
+
+    def set_allowed_skills(self, names: Iterable[str]) -> None: ...
+
+    @property
+    def allowed_skills(self) -> frozenset[str]: ...
+
+    def mount_subagents(self, subagents: Iterable[dict]) -> None: ...
+
+    @property
+    def mounted_subagents(self) -> Mapping[str, dict]: ...
+
+    def set_delegation(
+        self, definitions: Mapping[str, dict], chain: Sequence[dict] = (),
+    ) -> None: ...
+
+    @property
+    def delegation_definitions(self) -> Mapping[str, dict]: ...
+
+    @property
+    def delegation_chain(self) -> tuple[dict, ...]: ...
+
+    def is_task_delegated(self, task_fp: str) -> bool: ...
+
+    def mark_task_delegated(self, task_fp: str) -> None: ...
+
+    @property
+    def interrupt_event(self) -> asyncio.Event: ...
+
+    def bind_interrupt_event(self, event: asyncio.Event) -> None: ...
+
+    @property
+    def interrupted(self) -> bool: ...
+
+    def messages_snapshot(self) -> list[dict]: ...
+
+    def interrupt(self) -> None: ...
 
     async def run(
         self,

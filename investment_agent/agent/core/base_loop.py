@@ -1,14 +1,18 @@
 """执行循环基类：封装公共运行时能力与可覆写生命周期钩子。"""
 
 import asyncio
+import copy
 import logging
 import uuid
+from collections.abc import Iterable, Mapping, Sequence
+from types import MappingProxyType
 from typing import AsyncGenerator, Callable
 
 from ._signals import _Terminal, _Value
 from ..constants import EventType, StopReason
 from .provider import ModelProvider, LLMResponse, ToolCall
 from .prompt_builder import PromptBuilder
+from .run_state import RunState
 from .token_meter import TokenMeter
 from .tool_executor import ToolExecutor, LoopDetector
 from .safety_checker import SafetyChecker
@@ -70,8 +74,7 @@ class BaseLoopEngine:
         # 工具风险等级（name → L0..L4），供上下文预算按风险裁剪时保留只读工具
         self.tool_risk_levels: dict[str, int] = {}
         self._skills: list = []
-        self._allowed_skill_names: set[str] = set()
-        self._interrupt = asyncio.Event()
+        self._run = RunState()
         self.storage = None
 
         self.temperature = temperature
@@ -109,14 +112,6 @@ class BaseLoopEngine:
         self.subagent_depth = subagent_depth
         self.max_subagent_depth = config.max_subagent_depth
         self.max_parallel_subagents = getattr(config, "max_parallel_subagents", 3)
-        self._mounted_subagent_names: set[str] = set()
-        self._mounted_subagents_by_name: dict = {}
-        # 可下放的元 Subagent 定义快照（由根引擎写入，子引擎继承引用）
-        self._delegation_definitions: dict = {}
-        # 委派链：[{name, task_fp, delegate_id}]，用于祖先任务去重
-        self._delegation_chain: tuple[dict, ...] = ()
-        # 本引擎已派出的任务指纹（兄弟去重），不向下继承
-        self._delegated_task_fps: set[str] = set()
         self.loop_state = None  # 预留给不同 loop 子类维护私有状态
 
         # ── 组合组件 ──
@@ -199,19 +194,19 @@ class BaseLoopEngine:
     def register_skill(self, skill) -> None:
         """注册技能：记录 skill 对象，供 system_prompt property 拼接 prompt"""
         self._skills.append(skill)
-        self._allowed_skill_names.add(skill.name)
+        self._run.allowed_skills.add(skill.name)
         self._prompt_builder = None
 
     @property
     def system_prompt(self) -> str | list[dict]:
         """动态拼接：基础 prompt + 项目路径 + 已注册 skill 的名称/描述"""
         if self._prompt_builder is None:
-            delegation_tool_names = sorted(self._mounted_subagent_names)
+            delegation_tool_names = sorted(self._run.mounted_subagents)
             self._prompt_builder = PromptBuilder(
                 self._system_prompt,
                 self._skills,
                 delegation_tool_names=delegation_tool_names,
-                mounted_subagents=list(self._mounted_subagents_by_name.values()),
+                mounted_subagents=list(self._run.mounted_subagents.values()),
             )
         return self._prompt_builder.build()
 
@@ -222,7 +217,87 @@ class BaseLoopEngine:
 
     def interrupt(self) -> None:
         """发送中断信号，优雅停止当前任务"""
-        self._interrupt.set()
+        self._run.interrupt.set()
+
+    # ── 对外配置面 ────────────────────────────────────────────────────
+    # 编排层（runner / subagent_runtime / 群聊 / 工具模块）只能通过以下
+    # 方法表达意图，不得直接读写引擎私有字段。
+
+    def append_system_prompt(self, text: str) -> None:
+        """向基础 system prompt 追加一段说明，并失效 prompt 缓存。"""
+        if not text:
+            return
+        self._system_prompt += text
+        self._prompt_builder = None
+
+    def set_allowed_skills(self, names: Iterable[str]) -> None:
+        """整体替换允许访问的技能名集合（应为依赖展开后的结果）。"""
+        self._run.allowed_skills = {str(name) for name in names}
+
+    @property
+    def allowed_skills(self) -> frozenset[str]:
+        """允许访问的技能名（只读快照）。"""
+        return frozenset(self._run.allowed_skills)
+
+    def mount_subagents(self, subagents: Iterable[dict]) -> None:
+        """整体替换已挂载的用户定义 Subagent，并失效 prompt 缓存。"""
+        mounted: dict[str, dict] = {}
+        for sa in subagents:
+            name = sa.get("name") if isinstance(sa, dict) else None
+            if name:
+                mounted[name] = sa
+        self._run.mounted_subagents = mounted
+        self._prompt_builder = None
+
+    @property
+    def mounted_subagents(self) -> Mapping[str, dict]:
+        """已挂载的 Subagent 定义（只读视图）。"""
+        return MappingProxyType(self._run.mounted_subagents)
+
+    def set_delegation(
+        self,
+        definitions: Mapping[str, dict],
+        chain: Sequence[dict] = (),
+    ) -> None:
+        """设置可下放的元 Subagent 快照与当前委派链。"""
+        self._run.delegation_definitions = dict(definitions)
+        self._run.delegation_chain = tuple(chain)
+
+    @property
+    def delegation_definitions(self) -> Mapping[str, dict]:
+        """可下放的元 Subagent 定义（只读视图）。"""
+        return MappingProxyType(self._run.delegation_definitions)
+
+    @property
+    def delegation_chain(self) -> tuple[dict, ...]:
+        """祖先委派链，用于防环去重。"""
+        return self._run.delegation_chain
+
+    def is_task_delegated(self, task_fp: str) -> bool:
+        """本引擎是否已派出过相同任务指纹。"""
+        return task_fp in self._run.delegated_task_fps
+
+    def mark_task_delegated(self, task_fp: str) -> None:
+        """登记已派出的任务指纹。调用方需确保所有校验已通过。"""
+        self._run.delegated_task_fps.add(task_fp)
+
+    @property
+    def interrupt_event(self) -> asyncio.Event:
+        """中断事件对象，供子引擎绑定共享。"""
+        return self._run.interrupt
+
+    def bind_interrupt_event(self, event: asyncio.Event) -> None:
+        """共享外部中断事件（子引擎沿用父引擎 / 群聊的中断源）。"""
+        self._run.interrupt = event
+
+    @property
+    def interrupted(self) -> bool:
+        """是否已收到中断信号。"""
+        return self._run.interrupt.is_set()
+
+    def messages_snapshot(self) -> list[dict]:
+        """当前消息列表的深拷贝快照。"""
+        return copy.deepcopy(self._messages)
 
     # ── 模板方法 / Hook ───────────────────────────────────────────────
 
@@ -306,7 +381,7 @@ class BaseLoopEngine:
             return
 
         self._start_ts = __import__("time").monotonic()
-        loop_whitelist = set(self.LOOP_WHITELIST) | set(self._mounted_subagent_names)
+        loop_whitelist = set(self.LOOP_WHITELIST) | set(self._run.mounted_subagents)
         loop_detector = LoopDetector(
             self.loop_threshold, loop_whitelist,
         )

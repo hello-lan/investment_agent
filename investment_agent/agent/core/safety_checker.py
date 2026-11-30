@@ -33,7 +33,7 @@ class SafetyChecker:
             SafetyCheckResult — 包含终止事件或预算警告标志。
         """
         # 用户中断
-        if engine._interrupt.is_set():
+        if engine.interrupted:
             return SafetyCheckResult(
                 stop_event={"type": "interrupted", "step": step}
             )

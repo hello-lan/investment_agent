@@ -5,7 +5,6 @@ FastAPI 层只需引入此类，注入依赖后调用 start() / setup() / prepar
 
 from __future__ import annotations
 
-import copy
 import shutil
 from typing import ClassVar
 
@@ -193,7 +192,7 @@ class AgentRunner:
         engine = self._engines.get(task_id)
         if not engine:
             return []
-        return copy.deepcopy(getattr(engine, "_messages", None) or [])
+        return engine.messages_snapshot()
 
     def set_assistant_content(self, content: str) -> None:
         """设置 assistant 回复内容（由 TaskManager 在任务完成后调用）。"""
@@ -319,35 +318,30 @@ class AgentRunner:
         enable_run_command = "run_command" in allowed_tools
 
         # 设置允许的技能名称集合（含依赖）
-        engine._allowed_skill_names = set(all_skill_names)
+        engine.set_allowed_skills(all_skill_names)
 
         # 用户定义 Subagent 挂载快照
         mounted = [] if plan_mode else list(getattr(config, "mounted_subagents", None) or [])
-        engine._mounted_subagents_by_name = {
-            sa["name"]: sa for sa in mounted if sa.get("name")
-        }
-        engine._mounted_subagent_names = set(engine._mounted_subagents_by_name)
+        engine.mount_subagents(mounted)
         # 可下放的元 Subagent 快照：仅 meta=true 且已挂载的定义
-        engine._delegation_definitions = {
+        engine.set_delegation({
             sa["name"]: sa
             for sa in mounted
             if sa.get("name") and sa.get("meta")
-        }
-        engine._delegation_chain = ()
-        engine._prompt_builder = None  # 重新拼装含挂载 Subagent 的委派说明
+        })
 
         # skills 为空时不注册 Skill / 脚本工具，LLM 看不到也就无法调用
         if not config.skills:
             allowed_tools = allowed_tools - {"Skill", "run_python_script"}
 
-        engine._system_prompt += main_scope.main_agent_prompt_section()
+        engine.append_system_prompt(main_scope.main_agent_prompt_section())
         if enable_run_command:
             policy = AccessPolicy.for_agent(str(ROOT_DIR), all_skill_names)
-            engine._system_prompt += policy.prompt_section()
+            engine.append_system_prompt(policy.prompt_section())
         if needs_compressor:
-            engine._system_prompt += OFFLOAD_AWARE_PROMPT
+            engine.append_system_prompt(OFFLOAD_AWARE_PROMPT)
         if not enable_run_command and needs_compressor:
-            engine._system_prompt += OFFLOAD_NO_SHELL
+            engine.append_system_prompt(OFFLOAD_NO_SHELL)
         if enable_run_command:
             from .tools.run_command import RunCommandTool  # 延迟导入避免循环依赖
             run_tool = RunCommandTool()
@@ -406,6 +400,5 @@ class AgentRunner:
             engine.register_tool(
                 plan_tool.schema, plan_tool.run, risk_level=plan_tool.risk_level,
             )
-            engine._system_prompt += PLAN_MODE_PROMPT
-            engine._prompt_builder = None
+            engine.append_system_prompt(PLAN_MODE_PROMPT)
         return engine

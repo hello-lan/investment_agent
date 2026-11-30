@@ -118,8 +118,7 @@ class LoopDetector:
 
 
 def _is_delegation_call(tc: ToolCall, engine) -> bool:
-    mounted = getattr(engine, "_mounted_subagent_names", set()) or set()
-    return tc.name in mounted
+    return tc.name in engine.mounted_subagents
 
 
 # ── 工具执行器 ─────────────────────────────────────────────────────────
