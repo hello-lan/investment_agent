@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import AsyncGenerator
 
 from ..config import EngineConfig
-from ..prompts import OFFLOAD_AWARE_PROMPT, defined_subagent_preamble, skill_quick_reference
+from ..prompts import OFFLOAD_AWARE_PROMPT, defined_subagent_preamble
 from ..constants import EventType, LoopMode
 from ..paths import safe_dirname
 from ...config import ROOT_DIR
@@ -279,18 +279,14 @@ def _published_artifact(request: DefinedSubagentRequest) -> str | None:
 
 
 def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: str):
-    from .loop_factory import create_loop_engine
+    from .engine_factory import AgentFactory, EngineRecipe
     from ..skills.dependency import expand_with_dependencies
-    from ..skills.filtered_runner import make_filtered_skill_runner
-    from ..skills.loader import _registry as skill_registry
     from ..tools.access_policy import AccessPolicy
     from ..tools.file_scope_policy import FileScopePolicy
     from ..tools.list_files import ListFilesTool
     from ..tools.read_file import ReadFileTool
-    from ..tools.run_command import RunCommandTool
     from ..tools.run_python_script import RunPythonScriptTool
     from ..tools.search_text import SearchTextTool
-    from ..tools.skill_tool import SkillTool
     from ..tools.write_file import WriteFileTool
 
     definition = request.definition
@@ -327,6 +323,9 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
         dict(delegation_defs) if child_depth < parent.max_subagent_depth else {}
     )
 
+    skill_names = list(definition.get("skills") or [])
+    all_skill_names = expand_with_dependencies(skill_names) if skill_names else []
+
     system_prompt = (definition.get("system_prompt") or "").strip()
     system_prompt += defined_subagent_preamble(
         str(ROOT_DIR), can_delegate=bool(children),
@@ -334,22 +333,22 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
     if resolved.compression_active:
         system_prompt += OFFLOAD_AWARE_PROMPT
 
-    child_provider = definition.get("_provider") or parent.provider
-    child = create_loop_engine(
+    child = AgentFactory.build(EngineRecipe(
         session_id=session_id,
+        config=child_cfg,
         system_prompt=system_prompt,
-        provider=child_provider,
+        provider=definition.get("_provider") or parent.provider,
         temperature=parent.temperature,
         max_single_turn_output_tokens=resolved.max_single_turn_output_tokens,
-        config=child_cfg,
         runtime_compressor=child_compressor,
         subagent_depth=parent.subagent_depth + 1,
-    )
-    child.bind_interrupt_event(parent.interrupt_event)
-    child.set_delegation(delegation_defs, request.chain)
+        allowed_skills=all_skill_names,
+        mounted_subagents=list(children.values()),
+        delegation_definitions=delegation_defs,
+        delegation_chain=request.chain,
+        interrupt_event=parent.interrupt_event,
+    ))
 
-    skill_names = list(definition.get("skills") or [])
-    all_skill_names = expand_with_dependencies(skill_names) if skill_names else []
     # 工具只认定义里的 tools（Markdown frontmatter / 数据库），不补默认写工具
     tool_names = set(definition.get("tools") or [])
     # 委派工具一律由「主 Agent 挂载集 ∩ meta」注册，不接受定义 tools 里的同名项
@@ -391,45 +390,19 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
         tool_names.discard("run_python_script")
 
     if "run_command" in tool_names:
-        run_tool = RunCommandTool()
         policy = AccessPolicy.for_agent(str(ROOT_DIR), all_skill_names)
-        run_tool.access_policy = policy
         child.append_system_prompt(policy.prompt_section())
-        child.register_tool(
-            run_tool.schema, run_tool.run, risk_level=run_tool.risk_level,
-        )
+        AgentFactory.register_run_command(child, policy)
         tool_names.discard("run_command")
 
-    from ..tools.http_retrieve import mount_retrieve_tools
-    for inst in mount_retrieve_tools(child, tool_names):
-        tool_names.discard(inst["tool_name"])
+    tool_names = AgentFactory.attach_retrieval(child, tool_names)
 
-    if skill_names:
-        skill_tool = SkillTool()
-        filtered_run = make_filtered_skill_runner(set(all_skill_names), skill_tool.run)
-        child.register_tool(
-            skill_tool.schema, filtered_run, risk_level=skill_tool.risk_level,
-        )
-        child.set_allowed_skills(all_skill_names)
-        for name in skill_names:
-            skill = skill_registry.get(name)
-            if skill:
-                child.register_skill(skill)
-                if skill.body:
-                    child.append_system_prompt(skill_quick_reference(name, skill.body))
+    AgentFactory.attach_skills(
+        child, skill_names, all_skill_names, quick_reference=True,
+    )
 
     # 注册可下放的元 Subagent 为委派工具（TaskTool 语义，handler 由 ToolExecutor 拦截）
-    if children:
-        def _delegation_placeholder(**_kwargs):
-            raise NotImplementedError("用户定义 Subagent 由 ToolExecutor 拦截执行")
-
-        for child_name, sa in children.items():
-            if child_name in child.tool_handlers:
-                continue
-            child.register_tool(
-                build_subagent_tool_schema(sa), _delegation_placeholder, risk_level=1,
-            )
-        child.mount_subagents(children.values())
+    AgentFactory.register_delegation_tools(child, children)
 
     # 忽略剩余未知工具名
     if tool_names - {"Skill"}:

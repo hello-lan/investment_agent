@@ -15,7 +15,7 @@ from .context.context_offloader import ContextOffloader
 from .context.manager import ContextManager, ContextResult
 from .context.runtime_compressor import CompressRuntimeCompressor, NoOpRuntimeCompressor
 from .core.base_loop import BaseLoopEngine
-from .core.loop_factory import create_loop_engine
+from .core.engine_factory import AgentFactory, EngineRecipe
 from .paths import session_offload_dir, subagent_tmp_dir
 from .protocols import LifecycleHooks, Storage
 from .registry_container import AgentRegistry
@@ -297,102 +297,78 @@ class AgentRunner:
             offload_summary_chars=config.offload_summary_chars,
             subagent_workspace_dir=config.subagent_workspace_dir,
         )
-        engine = create_loop_engine(
+        plan_mode = collaboration_mode == "plan"
+        # 用户定义 Subagent 挂载快照（计划模式不挂载，避免越权委派）
+        mounted = [] if plan_mode else list(getattr(config, "mounted_subagents", None) or [])
+        mounted_by_name = {sa["name"]: sa for sa in mounted if sa.get("name")}
+        # 可下放的元 Subagent 快照：仅 meta=true 且已挂载的定义
+        meta_defs = {
+            name: sa for name, sa in mounted_by_name.items() if sa.get("meta")
+        }
+
+        engine = AgentFactory.build(EngineRecipe(
             session_id=session_id,
+            config=engine_cfg,
             system_prompt=config.system_prompt,
             provider=config.provider,
             temperature=config.temperature,
             max_single_turn_output_tokens=config.max_single_turn_output_tokens,
-            config=engine_cfg,
             runtime_compressor=runtime_compressor,
-        )
+            allowed_skills=all_skill_names,
+            mounted_subagents=mounted,
+            delegation_definitions=meta_defs,
+        ))
         engine.storage = self._storage
+
         if config.agent_id:
             allowed_tools = set(config.tools)
         else:
             allowed_tools = registry.auto_bound_tools | set(config.tools)
-        plan_mode = collaboration_mode == "plan"
         if plan_mode:
             from .tools.propose_plan import PLAN_BLOCKED_TOOLS
             allowed_tools = allowed_tools - PLAN_BLOCKED_TOOLS
         enable_run_command = "run_command" in allowed_tools
-
-        # 设置允许的技能名称集合（含依赖）
-        engine.set_allowed_skills(all_skill_names)
-
-        # 用户定义 Subagent 挂载快照
-        mounted = [] if plan_mode else list(getattr(config, "mounted_subagents", None) or [])
-        engine.mount_subagents(mounted)
-        # 可下放的元 Subagent 快照：仅 meta=true 且已挂载的定义
-        engine.set_delegation({
-            sa["name"]: sa
-            for sa in mounted
-            if sa.get("name") and sa.get("meta")
-        })
 
         # skills 为空时不注册 Skill / 脚本工具，LLM 看不到也就无法调用
         if not config.skills:
             allowed_tools = allowed_tools - {"Skill", "run_python_script"}
 
         engine.append_system_prompt(main_scope.main_agent_prompt_section())
-        if enable_run_command:
-            policy = AccessPolicy.for_agent(str(ROOT_DIR), all_skill_names)
+        policy = (
+            AccessPolicy.for_agent(str(ROOT_DIR), all_skill_names)
+            if enable_run_command else None
+        )
+        if policy is not None:
             engine.append_system_prompt(policy.prompt_section())
         if needs_compressor:
             engine.append_system_prompt(OFFLOAD_AWARE_PROMPT)
         if not enable_run_command and needs_compressor:
             engine.append_system_prompt(OFFLOAD_NO_SHELL)
-        if enable_run_command:
-            from .tools.run_command import RunCommandTool  # 延迟导入避免循环依赖
-            run_tool = RunCommandTool()
-            run_tool.access_policy = policy
-            engine.register_tool(
-                run_tool.schema, run_tool.run, risk_level=run_tool.risk_level,
-            )
+        if policy is not None:
+            AgentFactory.register_run_command(engine, policy)
 
         # run_command 需要独立实例 + AccessPolicy（每个会话独立策略）
         allowed_tools = allowed_tools - {"run_command"}
 
-        # 通过 registry 注册其他工具
-        for tool_schema in registry.get_schemas_for_names(allowed_tools):
+        # 通过 registry 注册其他工具（Skill 由 attach_skills 统一注册）
+        for tool_schema in registry.get_schemas_for_names(allowed_tools - {"Skill"}):
             tool = registry.get_tool(tool_schema["name"])
             if not tool:
                 continue
             risk = getattr(tool, "risk_level", 0)
-
-            # Skill 工具加闭包过滤，只允许访问已启用的技能
-            if tool.name == "Skill" and config.skills:
-                from .skills.filtered_runner import make_filtered_skill_runner
-                filtered_run = make_filtered_skill_runner(
-                    set(all_skill_names), tool.run,
-                )
-                engine.register_tool(tool_schema, filtered_run, risk_level=risk)
-            else:
-                engine.register_tool(tool_schema, tool.run, risk_level=risk)
+            engine.register_tool(tool_schema, tool.run, risk_level=risk)
 
         # 注册用户定义 Subagent 为动态工具（TaskTool 语义，handler 由 ToolExecutor 拦截）
-        from .core.subagent_runtime import build_subagent_tool_schema
+        AgentFactory.register_delegation_tools(engine, mounted_by_name)
+        AgentFactory.attach_retrieval(engine, allowed_tools)
 
-        def _subagent_placeholder(**_kwargs):
-            raise NotImplementedError("用户定义 Subagent 由 ToolExecutor 拦截执行")
-
-        for sa in mounted:
-            if not sa.get("name"):
-                continue
-            engine.register_tool(
-                build_subagent_tool_schema(sa), _subagent_placeholder, risk_level=1,
-            )
-
-        from .tools.http_retrieve import mount_retrieve_tools
-        mount_retrieve_tools(engine, allowed_tools)
-
-        # 技能加载（通过全局 loader，保持向后兼容）
-        if config.skills:
-            from .skills.loader import get_skill
-            for name in config.skills:
-                skill = get_skill(name)
-                if skill:
-                    engine.register_skill(skill)
+        # 技能注册（含依赖展开过滤）
+        AgentFactory.attach_skills(
+            engine,
+            config.skills,
+            all_skill_names,
+            with_skill_tool="Skill" in allowed_tools,
+        )
 
         if plan_mode:
             from .tools.propose_plan import PLAN_MODE_PROMPT, ProposePlanTool
