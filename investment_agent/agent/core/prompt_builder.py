@@ -14,7 +14,9 @@ from ..prompts import (
     PROJECT_PATH_MARKER,
     ROUTING_MARKER,
     SKILLS_MARKER,
+    has_platform_prompt,
     mounted_section,
+    platform_prompt_section,
     project_path_section,
     routing_section,
     skills_section,
@@ -64,6 +66,11 @@ class PromptBuilder:
 
         if self._delegation_tool_names and ROUTING_MARKER not in prompt:
             prompt += routing_section(", ".join(self._delegation_tool_names))
+
+        # 平台提示词：与 Agent 配置、技能开关无关，任何 Agent 都必须带上。
+        # 放在技能目录之前，上下文紧张被裁剪时更靠前，不容易被截掉。
+        if not has_platform_prompt(prompt):
+            prompt += platform_prompt_section()
 
         if not self._skills:
             return prompt

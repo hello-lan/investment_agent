@@ -127,6 +127,7 @@ function _appendSpeakerBubble(identity, md, messageId){
   );
   _setMsgCopyText(node, md);
   if (messageId) node.dataset.messageId = String(messageId);
+  if (window.MdCharts) window.MdCharts.enhance(node.querySelector('.msg-bubble') || node);
   return node;
 }
 
@@ -428,6 +429,8 @@ async function _buildShareSheet(){
         el.remove();
       });
       bubbleClone.querySelectorAll('button').forEach(function(el){ el.remove(); });
+      // 图表是 SVG/canvas，克隆拿不到渲染结果，按索引换成原图的 PNG
+      await _replaceShareCharts(bubble, bubbleClone);
       const imgs = Array.from(bubbleClone.querySelectorAll('img'));
       for (const img of imgs) {
         const src = img.getAttribute('src') || '';
@@ -440,6 +443,40 @@ async function _buildShareSheet(){
     sheet.appendChild(item);
   }
   return sheet;
+}
+
+// 分享导出：把气泡里的图表按索引替换成静态 PNG（ECharts 的 SVG/canvas 无法直接克隆）
+async function _replaceShareCharts(sourceBubble, cloneBubble){
+  if (!sourceBubble || !cloneBubble) return;
+  const srcCharts = Array.from(sourceBubble.querySelectorAll('.md-chart'));
+  const cloneCharts = Array.from(cloneBubble.querySelectorAll('.md-chart'));
+  if (!cloneCharts.length) return;
+  for (let i = 0; i < cloneCharts.length; i++){
+    const cloneEl = cloneCharts[i];
+    const srcEl = srcCharts[i];
+    let dataUrl = '';
+    try {
+      dataUrl = (srcEl && window.MdCharts)
+        ? await window.MdCharts.chartToDataUrl(srcEl)
+        : '';
+    } catch (_) {
+      dataUrl = '';
+    }
+    const canvas = cloneEl.querySelector('.md-chart-canvas');
+    const titleEl = cloneEl.querySelector('.md-chart-title');
+    if (dataUrl) {
+      const img = document.createElement('img');
+      img.src = dataUrl;
+      img.className = 'md-chart-export-img';
+      img.alt = titleEl ? titleEl.textContent : '图表';
+      if (canvas) canvas.replaceWith(img); else cloneEl.appendChild(img);
+    } else {
+      const tip = document.createElement('div');
+      tip.className = 'md-chart-error';
+      tip.textContent = '图表未能导出';
+      if (canvas) canvas.replaceWith(tip); else cloneEl.appendChild(tip);
+    }
+  }
 }
 
 async function _downloadShareImage(sheet){
@@ -661,7 +698,12 @@ function _normalizeRendererArgs(args){
 }
 
 function _renderAssistantText(bodyEl, text){
+  // 整体重渲染前释放旧图表实例，避免流式刷新时 ECharts 泄漏
+  if (window.MdCharts && bodyEl) window.MdCharts.dispose(bodyEl);
   bodyEl.innerHTML = renderMarkdown(text);
+  // 内容里已经没有图表时，撤销占满宽度的 class
+  const msgEl = bodyEl && bodyEl.closest ? bodyEl.closest('.msg') : null;
+  if (msgEl && !bodyEl.querySelector('.md-chart')) msgEl.classList.remove('has-chart');
 }
 
 function _scheduleAssistantRender(s, bodyEl){
@@ -684,6 +726,8 @@ function _finalizeAssistantRender(s){
   const b = s.replyBlock;
   if (!b) return;
   _flushAssistantRender(s, b.bodyEl);
+  // 流式结束后才真正建图，中途只显示骨架
+  if (window.MdCharts) window.MdCharts.enhance(b.bodyEl);
 }
 
 function _resetStreamRenderState(s){
@@ -708,8 +752,14 @@ function _createStreamState(replyBlock){
 
 function renderMarkdown(t){
   const src = String(t || '');
+  // 先把 ```chart 图表块抽成占位符，剩下的才算 Markdown
+  const charts = window.MdCharts ? window.MdCharts.extract(src) : null;
+  const mdSrc = charts ? charts.text : src;
   if (!window.marked || !window.DOMPurify) {
-    return linkifyDataPaths(escapeHtml(src).replace(/\n/g, '<br>'));
+    const plain = linkifyDataPaths(escapeHtml(mdSrc).replace(/\n/g, '<br>'));
+    return charts && charts.blocks.length
+      ? window.MdCharts.substitute(plain, charts.blocks)
+      : plain;
   }
   try {
     marked.setOptions({ gfm: true, breaks: false, headerIds: false, mangle: false });
@@ -726,11 +776,17 @@ function renderMarkdown(t){
       const tAttr = title ? ` title="${escapeHtml(title)}"` : '';
       return `<img src="${safe}" alt="${escapeHtml(text || '')}" loading="lazy"${tAttr}>`;
     };
-    const raw = marked.parse(src, { renderer });
-    const clean = DOMPurify.sanitize(raw, { USE_PROFILES: { html: true } });
+    const raw = marked.parse(mdSrc, { renderer });
+    const withCharts = charts && charts.blocks.length
+      ? window.MdCharts.substitute(raw, charts.blocks)
+      : raw;
+    const clean = DOMPurify.sanitize(withCharts, { USE_PROFILES: { html: true } });
     return linkifyDataPaths(clean);
   } catch (_) {
-    return linkifyDataPaths(escapeHtml(src).replace(/\n/g, '<br>'));
+    const plain = linkifyDataPaths(escapeHtml(mdSrc).replace(/\n/g, '<br>'));
+    return charts && charts.blocks.length
+      ? window.MdCharts.substitute(plain, charts.blocks)
+      : plain;
   }
 }
 
@@ -866,6 +922,7 @@ function selectAgent(id, silent){
     exitShareMode();
     currentSessionId = null;
     document.getElementById('messages').innerHTML = _welcomeHtml();
+    if (window.MdCharts) window.MdCharts.disposeDetached();
     resetUsageStats();
     setUserMsgCount(0);
   }
@@ -1346,6 +1403,7 @@ async function loadSession(sid){
   currentSessionId = sid;
   _setActiveSession(sid);
   _showSpinner('messages', '加载会话中...');
+  if (window.MdCharts) window.MdCharts.disposeDetached();
 
   // 检查是否是运行中的会话
   const sessionData = allSessions.find(s => s.id === sid);
@@ -1370,6 +1428,7 @@ async function loadSession(sid){
     }
     const c = document.getElementById('messages');
     c.innerHTML = '';
+    if (window.MdCharts) window.MdCharts.disposeDetached();
     (data.messages || []).forEach(m => {
       if (m.role === 'user') {
         appendUserMsg(m.content, m.id);
@@ -1418,6 +1477,7 @@ async function deleteSession(sid){
     exitShareMode();
     currentSessionId = null;
     document.getElementById('messages').innerHTML = _welcomeHtml();
+    if (window.MdCharts) window.MdCharts.disposeDetached();
     resetUsageStats();
     setUserMsgCount(0);
     _syncCollaborationMode('agent');
@@ -1433,6 +1493,7 @@ function newSession(){
   updateContextModeChip();
   _syncCollaborationMode('agent');
   document.getElementById('messages').innerHTML = _welcomeHtml();
+  if (window.MdCharts) window.MdCharts.disposeDetached();
   resetUsageStats();
   setUserMsgCount(0);
   setRunning(false);
@@ -1536,6 +1597,7 @@ function appendAssistantMsg(md, messageId){
   );
   _setMsgCopyText(node, md);
   if (messageId) node.dataset.messageId = String(messageId);
+  if (window.MdCharts) window.MdCharts.enhance(node.querySelector('.msg-bubble') || node);
   return node;
 }
 
@@ -2749,6 +2811,7 @@ async function reconnectToTask(sessionId, taskId){
   // 加载历史消息
   const c = document.getElementById('messages');
   c.innerHTML = '';
+  if (window.MdCharts) window.MdCharts.disposeDetached();
 
   try {
     const data = await fetch('/api/sessions/' + sessionId).then(r => r.json());

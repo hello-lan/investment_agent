@@ -1367,6 +1367,79 @@ body.tree-path-dragging .file-drawer-overlay {
 .msg-bubble .task-item { list-style: none; margin-left: -20px; }
 .msg-bubble .task-item input { margin-right: 8px; }
 
+/* ---- Markdown charts (```chart blocks) ---- */
+/* 气泡里有图表时占满可用宽度，避免图表被文字宽度挤窄 */
+.msg-row > .msg:has(.md-chart),
+.msg-row > .msg.has-chart { width: 100%; }
+.msg:has(.md-chart) > .msg-bubble,
+.msg.has-chart > .msg-bubble { width: 100%; }
+.md-chart {
+  margin: 10px 0 12px;
+  padding: 12px 12px 8px;
+  border: 1px solid var(--c-border-light);
+  border-radius: var(--r-md);
+  background: var(--c-surface);
+  overflow: hidden;
+}
+.md-chart-head { margin-bottom: 6px; }
+.md-chart-title { font-size: var(--fs-md); font-weight: 600; color: var(--c-text-1); line-height: var(--lh-tight); }
+.md-chart-sub { margin-top: 2px; font-size: var(--fs-xs); color: var(--c-text-3); }
+.md-chart-canvas { width: 100%; height: 300px; }
+.md-chart-canvas svg { display: block; }
+.md-chart-source { margin-top: 2px; font-size: var(--fs-xs); color: var(--c-text-4); }
+.md-chart-pending {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 120px;
+  font-size: var(--fs-sm);
+  color: var(--c-text-3);
+}
+.md-chart-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--c-border);
+  border-top-color: var(--c-accent);
+  border-radius: 50%;
+  animation: md-chart-spin 0.8s linear infinite;
+}
+@keyframes md-chart-spin { to { transform: rotate(360deg); } }
+.md-chart-error {
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  background: var(--c-warning-bg);
+  border: 1px solid var(--c-warning-border);
+  color: var(--c-warning);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-base);
+}
+.md-chart-data { margin-top: 8px; border-top: 1px solid var(--c-divider); padding-top: 6px; }
+.md-chart-data > summary {
+  cursor: pointer;
+  font-size: var(--fs-xs);
+  color: var(--c-text-3);
+  list-style: none;
+  user-select: none;
+}
+.md-chart-data > summary::-webkit-details-marker { display: none; }
+.md-chart-data > summary::before {
+  content: '▸';
+  display: inline-block;
+  margin-right: 4px;
+  transition: transform var(--ease);
+}
+.md-chart-data[open] > summary::before { transform: rotate(90deg); }
+.md-chart-data > summary:hover { color: var(--c-accent); }
+.md-chart-table-wrap { margin-top: 8px; overflow-x: auto; }
+.md-chart-table-wrap table { display: table; width: 100%; border-collapse: collapse; font-size: var(--fs-sm); overflow: visible; }
+.md-chart-table-wrap th,
+.md-chart-table-wrap td { border: 1px solid var(--c-border); padding: 5px 8px; white-space: nowrap; text-align: right; }
+.md-chart-table-wrap th:first-child,
+.md-chart-table-wrap td:first-child { text-align: left; }
+.md-chart-table-wrap th { background: var(--c-primary-lighter); font-weight: 600; }
+.md-chart-export-img { display: block; width: 100%; height: auto; margin-top: 6px; }
+
 /* ---- Path chips (file / folder links in chat) ---- */
 .path-chip {
   display: inline-flex;

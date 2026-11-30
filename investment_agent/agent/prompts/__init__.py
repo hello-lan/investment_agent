@@ -1,6 +1,14 @@
 """引擎提示词。调用方只从本包导入共用系统提示，工具说明留在工具文件。"""
 
 from .auxiliary import TITLE_SYSTEM_PROMPT, TITLE_USER_PREFIX
+from .platform import (
+    MARKER_PREFIX as PLATFORM_MARKER_PREFIX,
+    PLATFORM_FILES,
+    has_platform_prompt,
+    load_platform_prompt,
+    platform_prompt_section,
+    platform_prompts_dir,
+)
 from .engine import (
     DATE_NOTE,
     DATE_NOTE_RE,
@@ -36,6 +44,8 @@ __all__ = [
     "OFFLOAD_NO_SHELL",
     "PROGRESS_EVAL",
     "PROJECT_PATH_MARKER",
+    "PLATFORM_FILES",
+    "PLATFORM_MARKER_PREFIX",
     "ROUTING_MARKER",
     "SKILLS_MARKER",
     "SLOW_THINK_PROMPT",
@@ -45,7 +55,11 @@ __all__ = [
     "TITLE_USER_PREFIX",
     "TRUNCATION_CONTINUE_PROMPT",
     "defined_subagent_preamble",
+    "has_platform_prompt",
+    "load_platform_prompt",
     "mounted_section",
+    "platform_prompt_section",
+    "platform_prompts_dir",
     "project_path_section",
     "routing_section",
     "skill_quick_reference",

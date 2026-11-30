@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.provider import ModelProvider
+from ..prompts import has_platform_prompt, platform_prompt_section
 
 _log = logging.getLogger(__name__)
 
@@ -435,7 +436,11 @@ class HostRouter:
             lines.append(
                 "本轮是最后一轮，请在本轮结束后调用 finish_discussion（如需更多轮次说明原因）。"
             )
-        return "\n".join(lines)
+        prompt = "\n".join(lines)
+        # 平台提示词：主持人最终答复也可能输出图表，与成员保持同一约定
+        if not has_platform_prompt(prompt):
+            prompt += platform_prompt_section()
+        return prompt
 
     def _render_plan_input(
         self, timeline: list[dict], round_no: int, prev_outputs: list[dict],
