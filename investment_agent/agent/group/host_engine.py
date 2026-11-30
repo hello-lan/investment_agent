@@ -22,7 +22,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..core.provider import ModelProvider
+from ..llm.provider import ModelProvider
 from ..prompts import has_platform_prompt, platform_prompt_section
 
 _log = logging.getLogger(__name__)

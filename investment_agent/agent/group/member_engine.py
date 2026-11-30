@@ -13,7 +13,7 @@ from ..config import AgentRunConfig
 from ..runner import AgentRunner
 
 if TYPE_CHECKING:
-    from ..core.base_loop import BaseLoopEngine
+    from ..core.loop.base_loop import BaseLoopEngine
     from ..protocols import Storage
 
 _log = logging.getLogger(__name__)

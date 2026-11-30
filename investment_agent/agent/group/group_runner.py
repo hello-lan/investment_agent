@@ -28,9 +28,9 @@ from typing import Any, AsyncGenerator
 
 from ...config import ROOT_DIR
 from ..constants import EventType, event_depth
-from ..core.engine_registry import engine_registry
-from ..core.provider import ModelProvider
-from ..core.token_meter import TokenMeter
+from ..core.assembly.engine_registry import engine_registry
+from ..core.execution.token_meter import TokenMeter
+from ..llm.provider import ModelProvider
 from ..paths import safe_dirname
 from .host_engine import HostRouter
 from .member_engine import build_member_engine

@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from ..context.runtime_compressor import RuntimeCompressor
+    from .runtime_compressor import RuntimeCompressor
 
 
 class ContextTrimmer:
@@ -43,7 +43,7 @@ class ContextTrimmer:
         ):
             return messages, None
 
-        from ..context.runtime_compressor import NoOpRuntimeCompressor
+        from .runtime_compressor import NoOpRuntimeCompressor
         if self._compressor is None or isinstance(self._compressor, NoOpRuntimeCompressor):
             return messages, None
 

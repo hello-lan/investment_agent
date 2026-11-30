@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 from ..constants import OffloadSummaryStrategy
 
 if TYPE_CHECKING:
-    from ..core.provider import ModelProvider
+    from ..llm.provider import ModelProvider
 
 _log = logging.getLogger(__name__)
 

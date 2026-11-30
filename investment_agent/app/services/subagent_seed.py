@@ -7,7 +7,7 @@ import logging
 import re
 from pathlib import Path
 
-from ...agent.core.subagent_config import extract_runtime_config_from_frontmatter
+from ...agent.core.subagent.config import extract_runtime_config_from_frontmatter
 from ...config import resolve_subagents_dir
 from ..db import get_db
 

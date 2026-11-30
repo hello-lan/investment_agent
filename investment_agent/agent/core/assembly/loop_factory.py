@@ -1,12 +1,12 @@
 """Loop engine 工厂：根据配置创建具体执行循环实现。"""
 
-from ..constants import LoopMode
-from ..config import EngineConfig
-from ..context.runtime_compressor import RuntimeCompressor
-from .base_loop import BaseLoopEngine
-from .dual_loop import DualLoopEngine
-from .react_loop import ReactLoopEngine
-from .provider import ModelProvider
+from ...constants import LoopMode
+from ...config import EngineConfig
+from ...context.runtime_compressor import RuntimeCompressor
+from ..loop.base_loop import BaseLoopEngine
+from ..loop.dual_loop import DualLoopEngine
+from ..loop.react_loop import ReactLoopEngine
+from ...llm.provider import ModelProvider
 
 
 _ENGINE_REGISTRY = {

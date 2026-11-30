@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ...config import ROOT_DIR
-from ..prompts import (
+from . import (
     MOUNTED_MARKER,
     PROJECT_PATH_MARKER,
     ROUTING_MARKER,
@@ -23,7 +23,7 @@ from ..prompts import (
 )
 
 if TYPE_CHECKING:
-    from ...agent.skills.base import BaseSkill
+    from ..skills.base import BaseSkill
 
 
 class PromptBuilder:

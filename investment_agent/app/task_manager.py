@@ -14,8 +14,8 @@ from typing import Any, AsyncGenerator
 
 from ..agent.runner import AgentRunner
 from ..agent.constants import EventType, event_depth
-from ..agent.core.base_loop import BaseLoopEngine
-from ..agent.core.events import build_trace_detail
+from ..agent.core import BaseLoopEngine
+from ..agent.events import build_trace_detail
 from .observability.hooks_impl import ObservabilityHooks
 from .observability.cost_tracker import _estimate_cost_usd
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, fields
 from typing import Any
 
-from ..constants import OffloadSummaryStrategy
+from ...constants import OffloadSummaryStrategy
 
 # 子运行时可配置字段（与 UI / DB / Markdown frontmatter 对齐）
 SUBAGENT_RUNTIME_FIELD_NAMES: tuple[str, ...] = (
@@ -193,7 +193,7 @@ def _parent_subagent_layer(parent: Any) -> dict[str, Any]:
 def _global_subagent_layer() -> dict[str, Any]:
     """L0：settings.engine.subagent（可选）+ 扁平 subagent_token_budget。"""
     try:
-        from ...config import get_settings
+        from ....config import get_settings
 
         engine = get_settings().get("engine") or {}
     except Exception:
@@ -323,10 +323,10 @@ def build_child_runtime_compressor(
     child_session_id: str,
 ):
     """按解析结果构造子引擎 RuntimeCompressor。"""
-    from ...config import ROOT_DIR
-    from ..context.context_offloader import ContextOffloader
-    from ..context.runtime_compressor import CompressRuntimeCompressor, NoOpRuntimeCompressor
-    from ..paths import session_offload_dir
+    from ....config import ROOT_DIR
+    from ...context.context_offloader import ContextOffloader
+    from ...context.runtime_compressor import CompressRuntimeCompressor, NoOpRuntimeCompressor
+    from ...paths import session_offload_dir
 
     if not resolved.compression_active:
         return NoOpRuntimeCompressor()

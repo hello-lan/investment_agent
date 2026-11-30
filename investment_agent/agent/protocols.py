@@ -13,7 +13,7 @@ from typing import Any, AsyncGenerator, Protocol
 class ExecutionLoop(Protocol):
     """LLM 执行策略接口。
 
-    当前实现：agent/core/base_loop.py 的 BaseLoopEngine（模板方法 + 双循环子类）。
+    当前实现：agent/core/loop/base_loop.py 的 BaseLoopEngine（模板方法 + 双循环子类）。
     可替换为 Tree-of-Thought、ReAct 等其他执行策略。
 
     system_prompt / tools / provider 等在构造时注入，

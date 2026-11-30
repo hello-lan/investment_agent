@@ -3,11 +3,11 @@
 from typing import AsyncGenerator
 
 from ._signals import _Value
-from ..constants import EventType
-from ..prompts import slow_think_reflection
+from ...constants import EventType
+from ...prompts import slow_think_reflection
 from .base_loop import BaseLoopEngine
 from .slow_think import SlowThinkStrategy
-from .provider import ToolCall
+from ...llm.provider import ToolCall
 
 
 class DualLoopEngine(BaseLoopEngine):

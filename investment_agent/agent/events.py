@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from ..constants import event_depth
+from .constants import event_depth
 
 
 # ── 各事件类型的 detail 构建函数 ─────────────────────────────────────

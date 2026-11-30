@@ -11,13 +11,13 @@ import logging
 import time
 from typing import AsyncGenerator, TYPE_CHECKING
 
-from ._signals import _Value
-from ..constants import EventType
-from .provider import ToolCall
-from .subagent_runtime import prepare_defined_subagent, run_defined_subagent
+from ..loop._signals import _Value
+from ...constants import EventType
+from ...llm.provider import ToolCall
+from ..subagent.runtime import prepare_defined_subagent, run_defined_subagent
 
 if TYPE_CHECKING:
-    from .engine import AgentEngine
+    from ..loop.base_loop import BaseLoopEngine
 
 _log = logging.getLogger(__name__)
 
@@ -132,7 +132,7 @@ class ToolExecutor:
     """
 
     async def execute(
-        self, tool_calls: list[ToolCall], engine: "AgentEngine",
+        self, tool_calls: list[ToolCall], engine: "BaseLoopEngine",
     ) -> AsyncGenerator[dict, None]:
         tool_results = []
         max_parallel = getattr(engine, "max_parallel_subagents", 3) or 3
@@ -172,7 +172,7 @@ class ToolExecutor:
 
     @staticmethod
     async def _run_plain_tool(
-        engine: "AgentEngine", tc: ToolCall, tool_results: list[dict],
+        engine: "BaseLoopEngine", tc: ToolCall, tool_results: list[dict],
     ) -> AsyncGenerator[dict, None]:
         yield {"type": EventType.TOOL_CALL, "tool": tc.name, "input": tc.input}
         t0 = time.monotonic()
@@ -205,7 +205,7 @@ class ToolExecutor:
 
     async def _run_delegations(
         self,
-        engine: "AgentEngine",
+        engine: "BaseLoopEngine",
         batch: list[ToolCall],
         skipped: list[ToolCall],
         tool_results: list[dict],
@@ -353,7 +353,7 @@ class ToolExecutor:
 
     @staticmethod
     async def _stream_subagent(
-        engine: "AgentEngine", request, delegate_id: str, t0: float,
+        engine: "BaseLoopEngine", request, delegate_id: str, t0: float,
     ) -> AsyncGenerator[dict, None]:
         billed_before = engine.tokens.billed_input + engine.tokens.billed_output
         _log.info(

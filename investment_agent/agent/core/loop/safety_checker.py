@@ -8,10 +8,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from ..prompts import STEP_BUDGET_MARKER, STEP_BUDGET_WARNING
+from ...prompts import STEP_BUDGET_MARKER, STEP_BUDGET_WARNING
 
 if TYPE_CHECKING:
-    from .engine import AgentEngine
+    from .base_loop import BaseLoopEngine
 
 
 @dataclass
@@ -25,7 +25,7 @@ class SafetyChecker:
     """执行循环安全检查：中断、token 预算、步数预算。"""
 
     def check(
-        self, engine: "AgentEngine", step: int, messages: list[dict],
+        self, engine: "BaseLoopEngine", step: int, messages: list[dict],
     ) -> SafetyCheckResult:
         """执行全部安全检查。
 
@@ -55,7 +55,7 @@ class SafetyChecker:
 
     @staticmethod
     def _check_step_budget(
-        engine: "AgentEngine", step: int, messages: list[dict],
+        engine: "BaseLoopEngine", step: int, messages: list[dict],
     ) -> bool:
         """步数预算预警：剩余步数不足时注入提醒。返回 True 表示已注入。"""
         remaining = engine.max_steps - step

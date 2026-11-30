@@ -8,10 +8,10 @@ from __future__ import annotations
 import logging
 from typing import Any, TYPE_CHECKING
 
-from ..prompts import SLOW_THINK_PROMPT
+from ...prompts import SLOW_THINK_PROMPT
 
 if TYPE_CHECKING:
-    from .provider import ModelProvider
+    from ...llm.provider import ModelProvider
 
 _log = logging.getLogger(__name__)
 

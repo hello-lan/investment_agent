@@ -7,7 +7,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 
-from ...agent.core.subagent_config import normalize_subagent_runtime_dict
+from ...agent.core.subagent.config import normalize_subagent_runtime_dict
 from ..db import get_db
 
 # 合法工具名：字母开头，字母数字下划线，2-64 字符

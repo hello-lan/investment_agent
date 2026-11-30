@@ -21,12 +21,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import AsyncGenerator
 
-from ..config import EngineConfig
-from ..prompts import OFFLOAD_AWARE_PROMPT, defined_subagent_preamble
-from ..constants import EventType, LoopMode, event_depth
-from ..paths import safe_dirname
-from ...config import ROOT_DIR
-from .subagent_config import (
+from ...config import EngineConfig
+from ...prompts import OFFLOAD_AWARE_PROMPT, defined_subagent_preamble
+from ...constants import EventType, LoopMode, event_depth
+from ...paths import safe_dirname
+from ....config import ROOT_DIR
+from .config import (
     build_child_runtime_compressor,
     resolve_subagent_runtime_config,
 )
@@ -227,7 +227,7 @@ def _resolve_artifact_path(
         )
         if not is_abs and not normalized.startswith("data/"):
             raise ValueError("必须是 data/ 下的相对路径")
-        from ..tools.file_scope_policy import FileScopePolicy
+        from ...tools.file_scope_policy import FileScopePolicy
 
         path = str(FileScopePolicy.check_write_path(normalized))
         if os.path.isdir(path):
@@ -268,15 +268,15 @@ def _published_artifact(request: DefinedSubagentRequest) -> str | None:
 
 
 def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: str):
-    from .engine_factory import AgentFactory, EngineRecipe
-    from ..skills.dependency import expand_with_dependencies
-    from ..tools.access_policy import AccessPolicy
-    from ..tools.file_scope_policy import FileScopePolicy
-    from ..tools.list_files import ListFilesTool
-    from ..tools.read_file import ReadFileTool
-    from ..tools.run_python_script import RunPythonScriptTool
-    from ..tools.search_text import SearchTextTool
-    from ..tools.write_file import WriteFileTool
+    from ..assembly.engine_factory import AgentFactory, EngineRecipe
+    from ...skills.dependency import expand_with_dependencies
+    from ...tools.access_policy import AccessPolicy
+    from ...tools.file_scope_policy import FileScopePolicy
+    from ...tools.list_files import ListFilesTool
+    from ...tools.read_file import ReadFileTool
+    from ...tools.run_python_script import RunPythonScriptTool
+    from ...tools.search_text import SearchTextTool
+    from ...tools.write_file import WriteFileTool
 
     definition = request.definition
     session_id = f"subagent_{subagent_id}"
@@ -493,7 +493,7 @@ async def prepare_defined_subagent(
 async def run_defined_subagent(
     parent, request: DefinedSubagentRequest, subagent_id: str,
 ) -> AsyncGenerator[dict, None]:
-    from ..tools.http_retrieve import refresh_instance_cache
+    from ...tools.http_retrieve import refresh_instance_cache
     await refresh_instance_cache()
     child = _create_child_engine(parent, request, subagent_id)
     user_prompt = _build_user_prompt(request)

@@ -21,14 +21,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from ..config import EngineConfig
+from ...config import EngineConfig
 from .loop_factory import create_loop_engine
 
 if TYPE_CHECKING:
-    from ..context.runtime_compressor import RuntimeCompressor
-    from .base_loop import BaseLoopEngine
-    from .provider import ModelProvider
-    from ..tools.access_policy import AccessPolicy
+    from ...context.runtime_compressor import RuntimeCompressor
+    from ..loop.base_loop import BaseLoopEngine
+    from ...llm.provider import ModelProvider
+    from ...tools.access_policy import AccessPolicy
 
 
 @dataclass
@@ -96,9 +96,9 @@ class AgentFactory:
             quick_reference: 是否把技能正文摘要追加进 system prompt。
                 子 Agent 需要（正文未预注入），主 Agent 不需要。
         """
-        from ..skills.filtered_runner import make_filtered_skill_runner
-        from ..skills.loader import get_skill
-        from ..tools.skill_tool import SkillTool
+        from ...skills.filtered_runner import make_filtered_skill_runner
+        from ...skills.loader import get_skill
+        from ...tools.skill_tool import SkillTool
 
         names = [str(n) for n in requested if str(n).strip()]
         allowed_set = {str(n) for n in allowed} or set(names)
@@ -121,7 +121,7 @@ class AgentFactory:
                 continue
             engine.register_skill(skill)
             if quick_reference and skill.body:
-                from ..prompts import skill_quick_reference
+                from ...prompts import skill_quick_reference
 
                 engine.append_system_prompt(skill_quick_reference(name, skill.body))
 
@@ -130,7 +130,7 @@ class AgentFactory:
         engine: "BaseLoopEngine", definitions: Mapping[str, dict],
     ) -> None:
         """把可下放的 Subagent 注册为占位工具（handler 由 ToolExecutor 拦截）。"""
-        from .subagent_runtime import build_subagent_tool_schema
+        from ..subagent.runtime import build_subagent_tool_schema
 
         def _placeholder(**_kwargs):
             raise NotImplementedError("用户定义 Subagent 由 ToolExecutor 拦截执行")
@@ -147,7 +147,7 @@ class AgentFactory:
         engine: "BaseLoopEngine", policy: "AccessPolicy",
     ) -> None:
         """注册 run_command（独立实例 + 会话级 AccessPolicy）。"""
-        from ..tools.run_command import RunCommandTool
+        from ...tools.run_command import RunCommandTool
 
         run_tool = RunCommandTool()
         run_tool.access_policy = policy
@@ -160,7 +160,7 @@ class AgentFactory:
         engine: "BaseLoopEngine", names: set[str],
     ) -> set[str]:
         """挂载检索工具，返回未被消费的工具名。"""
-        from ..tools.http_retrieve import mount_retrieve_tools
+        from ...tools.http_retrieve import mount_retrieve_tools
 
         mounted = mount_retrieve_tools(engine, names)
         return set(names) - {inst.get("tool_name") for inst in mounted}

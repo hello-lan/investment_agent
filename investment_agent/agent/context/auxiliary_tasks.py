@@ -14,7 +14,7 @@ from .token_utils import count_tokens, truncate_text
 from ..prompts import TITLE_SYSTEM_PROMPT, TITLE_USER_PREFIX
 
 if TYPE_CHECKING:
-    from ..core.provider import ModelProvider
+    from ..llm.provider import ModelProvider
 
 logger = logging.getLogger(__name__)
 
