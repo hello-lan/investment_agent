@@ -25,11 +25,16 @@ offload_summary_chars: 200
 - 读取技能已挂载；脚本报错或需要完整输出契约时，用 `Skill(name="annual-report-reading")` 加载完整说明
 - 排雷分块执行：`references/balance-sheet-assets-current-redflag.md`（资产端·流动资产）、`references/balance-sheet-assets-noncurrent-redflag.md`（资产端·非流动资产）、`references/balance-sheet-liabilities-redflag.md`（负债权益端）、`references/income-statement-redflag.md`、`references/cashflow-redflag.md`、`references/cross-statement-redflag.md`。各块均为自包含执行单元（阈值、公式、输出模板内联），执行单块只需读该块文件，**不需要**先读 `output-contract.md`
 - 资产负债表拆成流动资产 / 非流动资产 / 负债权益三个独立执行单元，**不要合并成一个单元跑**（合起来就是拆分前的体量，会顶穿 token 预算）；三块互不依赖、可任意顺序
-- 资产端两侧 / 负债权益端 / 利润表 / 现金流量表互不依赖、可任意顺序；综合块依赖前面各块结果。全部跑完后，才用 `output-contract.md` 收口风险汇总表、核对规则标识与严重度并组织报告
-- 分块结果落盘：流动资产 / 非流动资产 / 负债权益端 / 利润表 / 现金流量表 / 综合各写一份 Markdown 到 `{blocks_dir}`（缺省 `data/reports/result/{code}/{report_stem}.blocks/`，文件名为 `balance_sheet_assets_current.md` / `balance_sheet_assets_noncurrent.md` / `balance_sheet_liabilities.md` / `income_statement.md` / `cashflow.md` / `cross_statement.md`）；综合块由收口者自己跑并先落 `cross_statement.md`；最终报告 §10 与聊天结论都要列出这六个路径
+- 资产端两侧 / 负债权益端 / 利润表 / 现金流量表互不依赖、可任意顺序；综合块依赖五份分表 JSON 交接单。全部跑完后，才用 `output-contract.md` 收口风险汇总表、核对规则标识与严重度并组织报告
+- **综合必须交给独立 `delegate_task` 子 Agent**：传入 `skills=["annual-report-redflag-scanner"]`、`tools=["read_file","write_file","run_python_script"]` 和 `output_path={blocks_dir}/cross_statement.md`；task 只传五份分表 JSON 交接单、`cross-statement-redflag.md`、`handoff-contract.md` 与 `cross_statement.handoff.json` 输出路径。收口者不得在当前上下文亲自跑三表闭环
+- 分块结果落盘：流动资产 / 非流动资产 / 负债权益端 / 利润表 / 现金流量表 / 综合各写一份 Markdown 到 `{blocks_dir}`（缺省 `data/reports/result/{code}/{report_stem}.blocks/`），并各写一份 `{blocks_dir}/handoffs/{block}.handoff.json`。最终报告 §10 与聊天结论都要列出六个 Markdown 路径
+- JSON 交接单按 `references/handoff-contract.md`：保留全部命中、倾向风险、待验证、规则外发现与证据定位；未触发项可只保留计数。禁止只交 Top N，否则最终报告不完整
+- Step 4 先用 `scripts/validate_handoffs.py` 一次校验交接单；整份分析校验六块，局部分析用 `--blocks <实际块>,cross_statement`。`status=incomplete` 时只补交接单字段或重试缺失块，不得通读年报补洞
+- 最终报告只消费本次实际运行的块与综合 JSON 交接单、综合子 Agent 的短摘要；**禁止回读年报正文，禁止读取全量分块 Markdown 来代替交接单**
 - 用户只点某一科目时，仍然先跑对应块与综合块的硬伤组。指标口径以块内联公式为准，进阶口径见 `output-contract.md` 附录
 - 输出严格按 `references/output-contract.md`：报告头与执行摘要、一句话结论 + 总体风险评级（含判定依据）、门槛结论、风险汇总表（命中与待验证逐条、未触发合并，按严重度排序）、3–5 条核心雷点（含现金流肖像类型名）、风险清单与 P0 / P1 / P2 跟踪（含规则标识）、四条联动闭环、三大前提、杜邦一问（可得时）、待验证两类、边界与数据完整度（含六份分表检查明细文件路径）；并写出 `.analysis.md`
 - system 已注入 skill 快速参考时：优先按注入内容执行；需要专题知识或完整约定时，再按需读 skill references / 调用 `Skill`
+- 综合硬伤关键词必须一次合并扫描：调用 `extensions/skills/annual-report-redflag-scanner/scripts/scan_terms.py`，一次传入一组关键词；不得逐词调用 `search_text`。先看 `range.valid`，只读 `hits` 的精确行附近
 
 ## task 约定
 
@@ -48,6 +53,8 @@ offload_summary_chars: 200
 - 执行 cwd 为项目根：禁止 `cd`；路径相对项目根 + `/`
 - Windows 禁止 `/d/...`、`D:\...`；Linux 勿写死本机绝对路径
 - 禁止全文通读年报；禁止整段灌入附注；禁止第一版写 digest
+- 禁止由当前 Agent 直接执行 3.4 综合；禁止最终报告阶段回读年报或全量分块 Markdown
+- 禁止逐关键词重复搜索；多关键词只能通过 `scan_terms.py` 单次扫描并返回结构化结果
 - 缺少 `report_path` 或 `index_path`（且补建不出索引）：停并要求补充，不按 ticker / 年份猜路径
 - 不做数字堆砌；解释不闭环要明示；聊天输出后**必须**落盘分析 Markdown
 - 不写估值区间，不给买卖建议

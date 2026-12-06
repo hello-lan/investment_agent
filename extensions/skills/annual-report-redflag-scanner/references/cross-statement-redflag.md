@@ -1,8 +1,8 @@
-# 综合排雷（独立执行单元）
+# 综合排雷（独立子 Agent 执行单元）
 
-> 本文件自包含：检查项、触发阈值、计算公式、输出模板都在本文内。执行本块**不需要**再读其他 reference。
+> 本文件自包含：检查项、触发阈值、计算公式、输出模板都在本文内。执行本块只需额外读取五份分表 JSON 交接单与 `handoff-contract.md`，不读年报正文或全量分块 Markdown。
 > 文中的规则标识（方括号内的中文简称）与 `references/output-contract.md` 的规则标识清单一致，仅用于最终报告引用，不要求执行时查阅。
-> 本块是唯一需要跨表证据的块：读取前面各分表块的结果后做交叉验证，并给出三大前提与总体评级建议。
+> 本块是唯一需要跨表证据的块：读取前面各分表的 JSON 交接单后做交叉验证，并给出三大前提与总体评级建议。
 
 ---
 
@@ -10,9 +10,10 @@
 
 **输入**
 - `report_path`：年报 Markdown（`.md`）
-- `index_path`：该年报的索引 JSON（`.sections.json`），位置以显式给出为准
-- 读取方返回的原文片段与回执（章节路径 / 行号）；定位与索引校验由读取方完成，本块不自己做
-- 前面各分表块的落盘结果：`{blocks_dir}` 下的 `balance_sheet_assets_current.md` / `balance_sheet_assets_noncurrent.md` / `balance_sheet_liabilities.md` / `income_statement.md` / `cashflow.md` 中的「命中项 + 待验证 + 移交清单」（可缺省，缺省时对应闭环标待验证）
+- `index_path`（可选）：该年报的索引 JSON（`.sections.json`），位置以显式给出为准
+- 五份分表 JSON 交接单：`{blocks_dir}/handoffs/{block}.handoff.json`
+- `handoff-contract.md`：JSON 字段与完整性要求
+- 分表交接单中的证据位置必须可复核；出现冲突时，只允许按交接单位置对分块明细做最多 2 次精确行窗口读取，**不得回读年报正文**
 
 **读这些节点**（按此清单发读取请求）
 - 审计报告
@@ -27,11 +28,11 @@
 
 ## 2. 执行步骤
 
-1. 先过硬伤（§3）：把硬伤所需的审计、治理、股东、关联交易等节点整理成读取请求交给读取方，任何一条命中都要先写结论再往下。
+1. 先过硬伤（§3）：用 `scan_terms.py` 对年报做不超过 3 组的多关键词单次扫描，只读命中行附近；同时核对五份分表交接单。任何一条命中都要先写结论再往下。
 2. 再做三表闭环（§4），逐条给「闭环 / 部分闭环 / 不闭环」。
 3. 再扫规则外组合（§5）与结构快照（§6）。
 4. 回答三大前提（§7）与杜邦一问。
-5. 按 §8 模板输出，并写出 `cross_statement.md`（落盘位置见 §8），再给总体评级建议。
+5. 按 §8 模板输出完整 `cross_statement.md` 和精炼 `cross_statement.handoff.json`，交回时只给路径、评级、最多 8 条顶部风险和缺失项。
 
 **单年纪律**：凡「连续 N 年」的规则，只有本年数据时标「倾向风险」，并注明「单年观察，连续性待验证」。
 
@@ -126,7 +127,7 @@
 
 ## 8. 输出模板
 
-**落盘**：把本节完整结果写入交付方给出的 `block_output_path`（缺省 `{base_dir}/result/{code}/{report_stem}.blocks/cross_statement.md`）；目录不存在先建，文首写「数据来源 `report_path`」。收口者据此并入最终报告，最终报告与聊天结论都要列出本文件路径。
+**落盘**：把本节完整结果写入交付方给出的 `block_output_path`（缺省 `{base_dir}/result/{code}/{report_stem}.blocks/cross_statement.md`）；目录不存在先建，文首写「数据来源 `report_path`」。另按 `handoff-contract.md` 写入 `{blocks_dir}/handoffs/cross_statement.handoff.json`。收口者只消费 JSON 交接单和返回摘要，不回读本 Markdown。
 
 ```markdown
 ### 块结果：综合
@@ -165,5 +166,6 @@
 - 本块不负责定位：行号与索引校验由读取方给出；证据不够时只追加一次定向读取，不自行通读或全文搜索。
 - 前面各分表块缺失时，对应闭环写「待验证」，不要凭猜测补数字。
 - 无法解释时直接上调风险：不替公司补逻辑，「不闭环」本身就是结论。
-- 结果必须落盘到 `cross_statement.md`，并在交回时给出该文件路径；不要只贴在聊天里。
+- 结果必须落盘到 `cross_statement.md` 与 `cross_statement.handoff.json`，并在交回时给出两个路径；不要只贴在聊天里。
+- 不接受五份分表 Markdown 作为输入；若交接单缺失，先回报缺失路径并让其重试一次，不在本块通读全量明细补洞。
 - 不写估值区间，不给买卖建议。
