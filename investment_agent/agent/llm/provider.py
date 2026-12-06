@@ -17,6 +17,21 @@ from .types import LLMResponse, ToolCall
 _log = logging.getLogger(__name__)
 
 
+class ToolChoiceUnsupportedError(RuntimeError):
+    """The configured model endpoint rejected the requested tool_choice mode."""
+
+
+def _looks_like_tool_choice_error(message: str) -> bool:
+    text = (message or "").lower()
+    return (
+        "tool_choice" in text
+        or "tool choice" in text
+        or "function calling" in text
+        or ("tools" in text and "not support" in text)
+        or ("tools" in text and "unsupported" in text)
+    )
+
+
 def _build_anthropic_http_client():
     """构造忽略系统代理环境变量的 Anthropic HTTP client。"""
     from anthropic import DefaultAsyncHttpxClient
@@ -64,6 +79,7 @@ class ModelProvider(ABC):
         tools: list[dict] | None = None,
         max_tokens: int = 4096,
         temperature: float = 0.7,
+        tool_choice: str | None = None,
     ) -> LLMResponse: ...
 
 
@@ -81,7 +97,10 @@ class ClaudeProvider(ModelProvider):
         )
         self.model = model
 
-    async def chat(self, messages, system="", tools=None, max_tokens=4096, temperature=0.7) -> LLMResponse:
+    async def chat(
+        self, messages, system="", tools=None, max_tokens=4096,
+        temperature=0.7, tool_choice=None,
+    ) -> LLMResponse:
         # Anthropic ephemeral 缓存标记：确保 system 和 tools 被正确标记
         system = self._ensure_cache_markers(system)
         if tools:
@@ -96,18 +115,31 @@ class ClaudeProvider(ModelProvider):
             kwargs["system"] = system
         if tools:
             kwargs["tools"] = tools
+            if tool_choice == "required":
+                kwargs["tool_choice"] = {"type": "any"}
+            elif tool_choice == "auto":
+                kwargs["tool_choice"] = {"type": "auto"}
+            elif tool_choice == "none":
+                kwargs["tool_choice"] = {"type": "none"}
         if temperature is not None:
             kwargs["temperature"] = temperature
 
-        resp = await self.client.messages.create(**kwargs)
+        try:
+            resp = await self.client.messages.create(**kwargs)
+        except Exception as exc:
+            if tool_choice and _looks_like_tool_choice_error(str(exc)):
+                raise ToolChoiceUnsupportedError(str(exc)) from exc
+            raise
 
         # 解析 Anthropic content blocks
         content = ""
         tool_calls = []
+        raw_tool_call_count = 0
         for block in resp.content:
             if block.type == "text":
                 content = block.text
             elif block.type == "tool_use":
+                raw_tool_call_count += 1
                 tool_calls.append(ToolCall(id=block.id, name=block.name, input=block.input))
 
         # 提取缓存命中指标
@@ -123,6 +155,7 @@ class ClaudeProvider(ModelProvider):
             stop_reason=resp.stop_reason or StopReason.END_TURN,
             cache_read_tokens=cache_read,
             cache_creation_tokens=cache_creation,
+            raw_tool_call_count=raw_tool_call_count,
         )
 
     @staticmethod
@@ -164,7 +197,10 @@ class OpenAICompatProvider(ModelProvider):
         """将 Anthropic 格式的消息列表转换为 OpenAI Chat Completions 格式。"""
         return AnthropicToOpenAIMessageConverter.convert(messages)
 
-    async def chat(self, messages, system="", tools=None, max_tokens=4096, temperature=0.7) -> LLMResponse:
+    async def chat(
+        self, messages, system="", tools=None, max_tokens=4096,
+        temperature=0.7, tool_choice=None,
+    ) -> LLMResponse:
         all_messages = []
         if system:
             # 若 system 是 Anthropic content block 列表（如 cache strategy 处理过），提取纯文本
@@ -194,8 +230,15 @@ class OpenAICompatProvider(ModelProvider):
             if self.supports_cache_control and converted_tools:
                 converted_tools[-1]["cache_control"] = {"type": "ephemeral"}
             kwargs["tools"] = converted_tools
+            if tool_choice:
+                kwargs["tool_choice"] = tool_choice
 
-        resp = await self.client.chat.completions.create(**kwargs)
+        try:
+            resp = await self.client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            if tool_choice and _looks_like_tool_choice_error(str(exc)):
+                raise ToolChoiceUnsupportedError(str(exc)) from exc
+            raise
         return OpenAIResponseParser.parse(resp, self.model)
 
     @staticmethod

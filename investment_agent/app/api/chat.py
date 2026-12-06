@@ -17,6 +17,9 @@ from pydantic import BaseModel, Field
 
 from ...agent import AgentRunner
 from ...agent.group import GroupAgentRunner
+from ...agent.group.capabilities import build_member_capability_profile
+from ...agent.registry_container import AgentRegistry
+from ...agent.skills.loader import get_skill
 from ...config import ROOT_DIR
 from ..config_factory import get_provider, load_agent_run_config
 from ..services.group_service import GroupService
@@ -185,6 +188,13 @@ async def _parse_request_payload(
 async def _load_group_members(group: dict, storage: SqliteStorage) -> list[dict]:
     """加载群成员：运行配置 + 展示信息（名称/头像/描述）。"""
     members: list[dict] = []
+    registry = AgentRegistry()
+    registry.bootstrap_default_tools()
+    tool_descriptions: dict[str, str] = {}
+    tool_capabilities: dict[str, tuple[str, ...]] = {}
+    for info in registry.get_all_tool_infos():
+        tool_descriptions[info["name"]] = info.get("description") or ""
+        tool_capabilities[info["name"]] = tuple(info.get("capability_tags") or ())
     for member_id in group.get("member_agent_ids") or []:
         row = await storage.get_agent_config(member_id)
         if not row:
@@ -201,6 +211,22 @@ async def _load_group_members(group: dict, storage: SqliteStorage) -> list[dict]
             "description": " ".join((row.get("description") or "").split()),
             "config": config,
         })
+        skill_descriptions = {}
+        skill_capabilities = {}
+        for skill_name in getattr(config, "skills", ()) or ():
+            skill = get_skill(str(skill_name))
+            if skill is not None:
+                skill_descriptions[str(skill_name)] = skill.description
+                skill_capabilities[str(skill_name)] = tuple(
+                    getattr(skill, "capability_tags", ()) or ()
+                )
+        members[-1]["capability_profile"] = build_member_capability_profile(
+            members[-1],
+            tool_descriptions=tool_descriptions,
+            tool_capabilities=tool_capabilities,
+            skill_descriptions=skill_descriptions,
+            skill_capabilities=skill_capabilities,
+        )
     return members
 
 
@@ -237,6 +263,9 @@ async def _start_group_chat(
     context_mode: str | None,
     uploaded_path: str | None,
     mention_agent_ids: list[str] | None = None,
+    collaboration_mode: str | None = None,
+    approved_plan_id: str | None = None,
+    plan_draft_id: str | None = None,
 ) -> dict[str, str]:
     """群聊分支：加载群定义与成员，交由 GroupAgentRunner 驱动。"""
     group = await GroupService.get_group(group_id)
@@ -266,7 +295,10 @@ async def _start_group_chat(
         session_id=session_id or str(uuid.uuid4()),
         message=message,
         context_mode=context_mode,
+        collaboration_mode=collaboration_mode,
         mention_agent_ids=direct_member_ids,
+        approved_plan_id=approved_plan_id,
+        plan_draft_id=plan_draft_id,
     )
     config = SimpleNamespace(agent_name=group.get("name") or "群聊", agent_id=None)
     return await _start_background_task(
@@ -317,6 +349,7 @@ async def start_chat(request: Request):
             context_mode=context_mode,
             uploaded_path=uploaded_path,
             mention_agent_ids=mention_agent_ids,
+            collaboration_mode=collaboration_mode,
         )
 
     config = await load_agent_run_config(agent_id, model_id=model_id)

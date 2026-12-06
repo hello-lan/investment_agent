@@ -39,11 +39,19 @@ class OpenAIResponseParser:
 
         # 解析 tool_calls
         tool_calls: list[ToolCall] = []
+        parse_warnings: list[str] = []
+        discarded_tool_call_count = 0
+        raw_tool_call_count = len(msg.tool_calls or [])
         if msg.tool_calls:
             for tc in msg.tool_calls:
                 try:
                     args = json.loads(tc.function.arguments)
                 except json.JSONDecodeError:
+                    discarded_tool_call_count += 1
+                    parse_warnings.append(
+                        f"malformed_tool_arguments:{tc.function.name}:"
+                        f"{len(tc.function.arguments or '')}"
+                    )
                     _log.warning(
                         "Skipping malformed tool call arguments from model %s: %s",
                         model_name, tc.function.arguments[:200],
@@ -56,8 +64,13 @@ class OpenAIResponseParser:
         # 映射 finish_reason
         raw_reason = resp.choices[0].finish_reason or "end_turn"
         stop_reason = OpenAIResponseParser._map_stop_reason(
-            raw_reason, tool_calls, model_name
+            raw_reason, tool_calls, model_name, parse_warnings
         )
+        if raw_reason == "length" and raw_tool_call_count:
+            discarded_tool_call_count = raw_tool_call_count
+            parse_warnings.append(
+                f"truncated_tool_calls:{raw_tool_call_count}"
+            )
 
         # 提取缓存指标
         cache_read, cache_creation = OpenAIResponseParser._extract_cache_metrics(resp)
@@ -71,13 +84,19 @@ class OpenAIResponseParser:
             stop_reason=stop_reason,
             cache_read_tokens=cache_read,
             cache_creation_tokens=cache_creation,
+            raw_tool_call_count=raw_tool_call_count,
+            discarded_tool_call_count=discarded_tool_call_count,
+            parse_warnings=parse_warnings,
         )
 
     # ── helpers ────────────────────────────────────────────────────────
 
     @staticmethod
     def _map_stop_reason(
-        raw_reason: str, tool_calls: list[ToolCall], model_name: str,
+        raw_reason: str,
+        tool_calls: list[ToolCall],
+        model_name: str,
+        parse_warnings: list[str],
     ) -> str:
         """映射 OpenAI finish_reason → 统一 stop_reason。"""
         from ..constants import StopReason
@@ -95,6 +114,7 @@ class OpenAIResponseParser:
                     len(tool_calls),
                 )
                 tool_calls.clear()
+                parse_warnings.append("response_truncated")
             return StopReason.LENGTH
         return raw_reason
 

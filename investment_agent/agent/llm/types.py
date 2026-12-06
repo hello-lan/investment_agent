@@ -29,3 +29,6 @@ class LLMResponse:
     stop_reason: str = StopReason.END_TURN
     cache_read_tokens: int = 0
     cache_creation_tokens: int = 0
+    raw_tool_call_count: int = 0
+    discarded_tool_call_count: int = 0
+    parse_warnings: list[str] = field(default_factory=list)

@@ -112,7 +112,11 @@ start.bat --port 8000
 | `dual_loop` | 每步推理并调用工具；每隔若干步插入慢思考，复盘进度并纠偏 |
 | `react` | 单循环推理，适合轻量工具调用 |
 
-聊天窗口可以在「执行」和「规划」之间切换，状态记在会话的 `collaboration_mode` 上，下一条消息生效。规划轮只开放读取、检索和 `propose_plan`；计划写到 `data/plans/{session_id}.md`。用户批准后才切回执行，并按该文件自动跑一轮。
+聊天窗口可以在「执行」和「规划」之间切换，状态记在会话的 `collaboration_mode` 上，下一条消息生效。规划轮只开放读取、检索和 `propose_plan`；每个计划版本写到 `data/plans/{session_id}/{task_id}.md`，同时把 Markdown、内容哈希和状态存入 SQLite。用户批准时绑定具体 `plan_id`，执行轮读取数据库中的不可变快照，不依赖可被替换的计划文件。继续在规划模式补充要求会生成新版本，旧版本标记为「已替换」。
+
+群聊的规划模式会先让相关成员只读调研，再由主持人提交结构化步骤、依赖、负责人、期望输出和验收标准。批准后按依赖波次执行，步骤状态持久化在 SQLite；某一步失败时，无关分支继续，依赖它的后续步骤标为阻塞。主持人使用 `assign_task`、`ask_bot` 和 `finish_discussion` 三个受控工具，不使用通用 ReAct 工具集。
+
+群计划提交优先强制调用 `propose_group_plan`；兼容模型不支持强制工具时回退为严格 JSON。调研结果会保存为计划草稿，计划编译失败后可以定向重试，不会重新运行成员调研。
 
 主循环有步数上限、token 预算、连续同工具调用检测，以及可中断的 SSE 流。长对话在开跑前按预算压缩系统提示词和历史消息；运行中可裁剪上下文，并把过长的工具结果卸载成摘要，原文留在 `data/.offload/`，需要时再用 `read_file` 读回。
 
@@ -130,7 +134,7 @@ Subagent 与父对话隔离：只拿任务说明和自己的工具集，结束�
 data/
 ├── agent.db                      # SQLite
 ├── uploads/                      # 对话上传
-├── plans/                        # 会话规划文件
+├── plans/                        # 版本化会话计划文件
 ├── reports/<股票代码>/
 │   ├── 1_pdf/                    # 下载的 PDF
 │   ├── 2_markdown/               # PDF 转写结果
@@ -326,6 +330,10 @@ depends_on: []
 会话
   GET    /api/sessions
   GET    /api/sessions/{id}
+  GET    /api/sessions/{id}/plan
+  GET    /api/sessions/{id}/group-plan   # 兼容别名
+  POST   /api/sessions/{id}/group-plan/retry
+  POST   /api/sessions/{id}/approve-plan   # body: {"plan_id": "..."}
   POST   /api/sessions/{id}/title
   PATCH  /api/sessions/{id}/context        设置回放模式：chat 或 full
   DELETE /api/sessions/{id}

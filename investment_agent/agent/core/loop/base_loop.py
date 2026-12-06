@@ -25,7 +25,7 @@ _log = logging.getLogger(__name__)
 
 
 def _successful_plan(tool_calls, tool_results) -> dict | None:
-    """本步成功写入计划时返回路径和概述，供循环结束并通知前端。"""
+    """本步成功写入计划时返回快照元数据，供循环结束并通知前端。"""
     by_id = {
         item.get("tool_use_id"): str(item.get("content") or "")
         for item in tool_results
@@ -38,9 +38,21 @@ def _successful_plan(tool_calls, tool_results) -> dict | None:
         content = by_id.get(tc.id, "")
         if not content.startswith(prefix):
             continue
-        path = content[len(prefix):].strip().splitlines()[0].strip()
+        lines = content[len(prefix):].strip().splitlines()
+        path = lines[0].strip() if lines else ""
+        meta = {}
+        for line in lines[1:]:
+            key, separator, value = line.partition("=")
+            if separator:
+                meta[key.strip()] = value.strip()
         overview = str((tc.input or {}).get("overview") or "").strip()
-        ready = {"path": path, "overview": overview}
+        ready = {
+            "path": path,
+            "overview": overview,
+            "plan_id": meta.get("plan_id"),
+            "version": int(meta["version"]) if meta.get("version", "").isdigit() else None,
+            "plan_kind": meta.get("plan_kind") or "single",
+        }
     return ready
 
 
@@ -472,11 +484,18 @@ class BaseLoopEngine:
                 self._messages = messages
                 ready = _successful_plan(response.tool_calls, tool_results)
                 if ready:
-                    yield {
+                    event = {
                         "type": EventType.PLAN_READY,
                         "path": ready["path"],
                         "overview": ready["overview"],
+                        "plan_kind": ready["plan_kind"],
+                        "status": "pending_approval",
                     }
+                    if ready.get("plan_id"):
+                        event["plan_id"] = ready["plan_id"]
+                    if ready.get("version"):
+                        event["version"] = ready["version"]
+                    yield event
                     yield self.build_done_event()
                     return
         else:
@@ -559,7 +578,11 @@ class BaseLoopEngine:
         }
 
         if response.content:
-            yield {"type": EventType.TEXT_DELTA, "content": response.content}
+            yield {
+                "type": EventType.TEXT_DELTA,
+                "step": step,
+                "content": response.content,
+            }
 
         yield _Value(response)
 
@@ -572,7 +595,11 @@ class BaseLoopEngine:
                 if response.content:
                     messages.append({"role": "assistant", "content": response.content})
                 messages.append({"role": "user", "content": TRUNCATION_CONTINUE_PROMPT})
-                yield {"type": EventType.TEXT_DELTA, "content": "\n\n[输出被截断，自动请求继续...]\n\n"}
+                yield {
+                    "type": EventType.TEXT_DELTA,
+                    "step": step,
+                    "content": "\n\n[输出被截断，自动请求继续...]\n\n",
+                }
                 yield _Terminal(None)
                 return
 

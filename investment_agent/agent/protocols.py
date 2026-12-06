@@ -156,6 +156,46 @@ class Storage(Protocol):
         """保存群聊消息（带发言者标签），返回 message_id。"""
         ...
 
+    async def save_plan(
+        self,
+        *,
+        session_id: str,
+        plan_kind: str,
+        overview: str,
+        steps: list[dict],
+        markdown: str,
+        markdown_path: str,
+        run_task_id: str | None = None,
+        source_user_message_id: str | None = None,
+    ) -> dict:
+        """保存不可变计划版本并返回完整计划记录。"""
+        ...
+
+    async def get_latest_plan(self, session_id: str) -> dict | None:
+        """查询会话最新计划版本。"""
+        ...
+
+    async def get_plan(self, plan_id: str) -> dict | None:
+        """按计划 ID 查询不可变版本。"""
+        ...
+
+    async def claim_plan_for_execution(
+        self, plan_id: str, session_id: str | None = None,
+    ) -> dict | None:
+        """原子领取可执行的计划版本。"""
+        ...
+
+    async def update_plan_status(
+        self,
+        plan_id: str,
+        status: str,
+        *,
+        run_task_id: str | None = None,
+        finished: bool = False,
+    ) -> None:
+        """更新计划执行状态。"""
+        ...
+
     async def set_message_task(self, message_id: str | None, task_id: str) -> None:
         """把已保存的消息归到某个 task 名下。"""
         ...

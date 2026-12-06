@@ -836,6 +836,7 @@ function _createStreamState(replyBlock){
     thinkStepSeq: 0,
     thinkLive: true,
     renderTimer: null,
+    lastTextStep: null,
     memberStates: Object.create(null),
   };
 }
@@ -1506,6 +1507,7 @@ async function loadSession(sid){
   }
   if (sessionData) _syncCollaborationMode(sessionData.collaboration_mode);
   if (sessionData && sessionData.status === 'running' && sessionData.current_task_id) {
+    await _loadSessionPlanState(sid);
     await reconnectToTask(sid, sessionData.current_task_id);
     return;
   }
@@ -1545,6 +1547,7 @@ async function loadSession(sid){
     } else if (currentGroupId) {
       _exitGroupMode();
     }
+    await _loadSessionPlanState(sid);
     currentContextMode = sess.context_mode === 'full' ? 'full' : 'chat';
     updateContextModeChip();
     _syncCollaborationMode(sess.collaboration_mode);
@@ -2299,6 +2302,7 @@ function _handleStreamEvent(ev, state){
   const _etype = String(ev.type || '');
   if (_etype === 'round_start'){
     removeThinking();
+    if (ev.planning) document.querySelectorAll('.plan-failure-card').forEach(node => node.remove());
     _appendRoundDivider(ev);
     return;
   }
@@ -2449,6 +2453,8 @@ function _handleStreamEvent(ev, state){
     });
   } else if (ev.type === 'plan_ready'){
     _renderPlanCard(_ensureBlock(s, setState), ev);
+  } else if (ev.type === 'plan_progress'){
+    _updatePlanProgress(ev);
   } else if (ev.type === 'done'){
     _finalizeAssistantRender(s);
     const b = s.replyBlock;
@@ -2463,6 +2469,7 @@ function _handleStreamEvent(ev, state){
     totalInputTokens += (ev.usage?.input_tokens || 0);
     totalOutputTokens += (ev.usage?.output_tokens || 0);
     updateStats(); finishStream();
+    void _loadSessionPlanState(currentSessionId);
     maybeGenerateSessionTitle(currentSessionId);
     _scheduleChatFileFocusRefresh();
   } else if (ev.type === 'interrupted'){
@@ -2473,6 +2480,7 @@ function _handleStreamEvent(ev, state){
     s.thinkLive = false;
     if (b) _collapseThink(b, s.thinkSteps);
     finishStream();
+    void _loadSessionPlanState(currentSessionId);
   } else if (ev.type === 'error'){
     _finalizeAssistantRender(s);
     removeThinking();
@@ -2480,10 +2488,13 @@ function _handleStreamEvent(ev, state){
     s.thinkLive = false;
     if (b) _collapseThink(b, s.thinkSteps);
     // 显示错误信息
-    const errorEl = _append('<div class="stream-error msg-error">' + escapeHtml(ev.message || '执行出错') + '</div>');
+    const errorEl = ev.code === 'plan_generation_failed'
+      ? _renderPlanGenerationFailure(ev)
+      : _append('<div class="stream-error msg-error">' + escapeHtml(ev.message || '执行出错') + '</div>');
     // 显示重试按钮（群聊会话不支持重试）
     if (!currentGroupId) _showRetryButton(b, errorEl);
     finishStream();
+    void _loadSessionPlanState(currentSessionId);
   }
 }
 
@@ -2499,13 +2510,32 @@ function _startMemberBubble(s, ev){
   scrollToBottom();
 }
 
+function _appendMemberText(ms, ev){
+  const content = String(ev.content || '');
+  if (!content) return;
+  const rawStep = ev.step == null || ev.step === '' ? null : Number(ev.step);
+  const step = Number.isInteger(rawStep) ? rawStep : null;
+  if (
+    ms.aText &&
+    step !== null &&
+    ms.lastTextStep !== null &&
+    step !== ms.lastTextStep
+  ){
+    if (!/\n\n$/.test(ms.aText)) {
+      ms.aText = ms.aText.replace(/\n+$/, '') + '\n\n';
+    }
+  }
+  ms.aText += content;
+  if (step !== null) ms.lastTextStep = step;
+}
+
 function _handleMemberText(s, ev){
   const ms = s.memberStates[ev.delegate_id];
   if (!ms || !ms.replyBlock) return;
   const b = ms.replyBlock;
   const spin = b.bodyEl.querySelector('.thinking-inline');
   if (spin) spin.remove();
-  ms.aText += (ev.content || '');
+  _appendMemberText(ms, ev);
   _setMsgCopyText(b.container, ms.aText);
   _scheduleAssistantRender(ms, b.bodyEl);
   if (userScrolledUp) {
@@ -2581,17 +2611,104 @@ function _endMemberBubble(s, ev){
   }
 }
 
+function _planStatusLabel(status){
+  const labels = {
+    pending_approval: '等待批准',
+    running: '执行中',
+    completed: '已完成',
+    failed: '执行失败',
+    interrupted: '已中断',
+    cancelled: '已取消',
+    superseded: '已替换',
+    waiting: '等待',
+    done: '完成',
+    error: '失败',
+    blocked: '依赖阻塞',
+  };
+  return labels[status] || status || '等待';
+}
+
+function _planStepsHtml(steps){
+  if (!Array.isArray(steps) || !steps.length) return '';
+  return '<div class="plan-step-list">' + steps.map((step, i) =>
+    (() => {
+      const req = step.requirements || {};
+      const capabilities = Array.isArray(req.capabilities) ? req.capabilities : [];
+      const inputs = Array.isArray(req.input_artifacts) ? req.input_artifacts : [];
+      const produces = Array.isArray(step.produces) ? step.produces : [];
+      const requirementText = [
+        capabilities.length ? '能力 ' + capabilities.join('、') : '',
+        inputs.length ? '输入 ' + inputs.join('、') : '',
+        produces.length ? '产出 ' + produces.join('、') : '',
+        req.large_context ? '大上下文' : '',
+      ].filter(Boolean).join(' · ');
+      return '<div class="plan-step-row" data-step-id="' + escapeHtml(step.id || '') + '">' +
+        '<span class="plan-step-index">' + (i + 1) + '</span>' +
+        '<span class="plan-step-title">' + escapeHtml(step.title || step.id || '步骤') + '</span>' +
+        (step.depends_on && step.depends_on.length
+          ? '<span class="plan-step-deps">依赖 ' + escapeHtml(step.depends_on.join('、')) + '</span>'
+          : '') +
+        (requirementText
+          ? '<span class="plan-step-deps" title="' + escapeHtml(requirementText) + '">' +
+              escapeHtml(requirementText) + '</span>'
+          : '') +
+        '<span class="plan-step-status is-' + escapeHtml(step.status || 'waiting') + '">' +
+          escapeHtml(_planStatusLabel(step.status)) +
+        '</span>' +
+      '</div>';
+    })()
+  ).join('') + '</div>';
+}
+
+function _applyPlanCardState(card, ev){
+  if (!card) return;
+  if (ev.plan_id) card.dataset.planId = String(ev.plan_id);
+  if (ev.version) card.dataset.planVersion = String(ev.version);
+  const status = ev.status || (ev.steps && ev.steps.length ? 'pending_approval' : 'pending_approval');
+  card.dataset.planStatus = status;
+  const kicker = card.querySelector('.plan-card-kicker');
+  if (kicker){
+    const version = card.dataset.planVersion;
+    kicker.textContent = '计划' + (version ? ' v' + version : '') + ' · ' + _planStatusLabel(status);
+  }
+  const stepsEl = card.querySelector('.plan-step-list');
+  if (stepsEl && ev.steps) stepsEl.outerHTML = _planStepsHtml(ev.steps);
+  const actions = card.querySelector('.plan-card-actions');
+  if (actions){
+    const canApprove = status === 'pending_approval' || status === 'interrupted';
+    actions.hidden = !canApprove;
+    const approve = actions.querySelector('.plan-card-approve');
+    if (approve) approve.textContent = status === 'interrupted' ? '继续执行' : '批准并执行';
+  }
+}
+
 function _renderPlanCard(block, ev){
   if (!block || !block.container) return;
+  document.querySelectorAll('.plan-failure-card').forEach(node => node.remove());
+  document.querySelectorAll('.plan-card[data-plan-id]').forEach(oldCard => {
+    if (
+      ev.plan_id &&
+      oldCard.dataset.planId &&
+      oldCard.dataset.planId !== String(ev.plan_id || '') &&
+      ['pending_approval', 'interrupted'].includes(oldCard.dataset.planStatus)
+    ){
+      _applyPlanCardState(oldCard, {plan_id: oldCard.dataset.planId, status: 'superseded'});
+    }
+  });
   const old = block.container.querySelector('.plan-card');
   if (old) old.remove();
   const overview = ev.overview || '计划已提交';
   const path = ev.path || '';
   const card = document.createElement('div');
   card.className = 'plan-card';
+  card.dataset.planId = ev.plan_id || '';
+  card.dataset.planVersion = ev.version || '';
+  card.dataset.planStatus = ev.status || 'pending_approval';
   card.innerHTML =
-    '<div class="plan-card-kicker">计划已提交</div>' +
+    '<div class="plan-card-kicker">计划' + (ev.version ? ' v' + escapeHtml(String(ev.version)) : '') +
+      ' · ' + escapeHtml(_planStatusLabel(card.dataset.planStatus)) + '</div>' +
     '<div class="plan-card-overview">' + escapeHtml(overview) + '</div>' +
+    _planStepsHtml(ev.steps || []) +
     (path
       ? '<button type="button" class="plan-card-preview" title="预览计划">' +
           '<svg class="plan-card-preview-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>' +
@@ -2607,10 +2724,139 @@ function _renderPlanCard(block, ev){
   (bubble || block.container).appendChild(card);
   const preview = card.querySelector('.plan-card-preview');
   if (preview) preview.addEventListener('click', () => previewPlan(path));
-  card.querySelector('.plan-card-approve').addEventListener('click', approvePlan);
+  card.querySelector('.plan-card-approve').addEventListener(
+    'click', () => approvePlan(card.dataset.planId)
+  );
   card.querySelector('.plan-card-continue').addEventListener('click', continuePlanning);
+  _applyPlanCardState(card, ev);
   updateCollabModeUI();
   scrollToBottom(true);
+}
+
+function _renderPlanGenerationFailure(ev){
+  const old = ev.draft_id
+    ? document.querySelector('.plan-failure-card[data-draft-id="' + CSS.escape(String(ev.draft_id)) + '"]')
+    : null;
+  if (old) {
+    const overview = old.querySelector('.plan-card-overview');
+    if (overview) overview.textContent = ev.message || '成员调研已完成，但结构化计划提交失败。';
+    return old;
+  }
+  const identity = _identityFor({speaker: 'host', speaker_name: '计划生成'});
+  identity.color = '#c0392b';
+  const block = _createReplyBlock(identity, currentTaskId);
+  block.bodyEl.innerHTML = '';
+  const card = document.createElement('div');
+  card.className = 'plan-card plan-failure-card';
+  if (ev.draft_id) card.dataset.draftId = String(ev.draft_id);
+  const retryable = ev.retryable !== false && !!ev.draft_id;
+  card.innerHTML =
+    '<div class="plan-card-kicker">计划未生成</div>' +
+    '<div class="plan-card-overview">' +
+      escapeHtml(ev.message || '成员调研已完成，但结构化计划提交失败。') +
+    '</div>' +
+    '<div class="plan-failure-hint">成员调研结果已保存，重试不会再次运行成员。</div>' +
+    (retryable
+      ? '<div class="plan-card-actions">' +
+          '<button type="button" class="plan-card-btn plan-card-approve plan-retry-btn">重试生成计划</button>' +
+        '</div>'
+      : '');
+  block.bodyEl.appendChild(card);
+  const retry = card.querySelector('.plan-retry-btn');
+  if (retry) {
+    retry.addEventListener('click', () => retryGroupPlan(card.dataset.draftId));
+  }
+  scrollToBottom(true);
+  return card;
+}
+
+async function retryGroupPlan(draftId){
+  if (!currentSessionId || !draftId || _isRunning()) return;
+  setRunning(true);
+  showThinking();
+  let data;
+  try {
+    const res = await fetch('/api/sessions/' + encodeURIComponent(currentSessionId) + '/group-plan/retry', {
+      method: 'POST',
+    });
+    data = await res.json();
+    if (!res.ok || !data.task_id) {
+      throw new Error(data && typeof data.detail === 'string' ? data.detail : '重试失败');
+    }
+  } catch (e) {
+    removeThinking();
+    setRunning(false);
+    _append('<div class="msg-error">' + escapeHtml(e.message || '重试失败') + '</div>');
+    return;
+  }
+  currentTaskId = data.task_id;
+  currentSessionId = data.session_id || currentSessionId;
+  currentStreamState = _createStreamState(null);
+  _connectToStream(currentTaskId, {
+    getState: () => currentStreamState,
+    setState: (updates) => Object.assign(currentStreamState, updates),
+  });
+  loadSessions();
+}
+
+function _updatePlanProgress(ev){
+  let card = ev.plan_id
+    ? document.querySelector('.plan-card[data-plan-id="' + CSS.escape(String(ev.plan_id)) + '"]')
+    : null;
+  if (!card){
+    const identity = _identityFor({speaker: 'host', speaker_name: '计划进度'});
+    identity.color = '#1a73e8';
+    const block = _createReplyBlock(identity, currentTaskId);
+    block.bodyEl.innerHTML = '';
+    _renderPlanCard(block, {
+      overview: ev.overview || '计划执行进度',
+      path: ev.path || '',
+      plan_id: ev.plan_id,
+      version: ev.version,
+      status: ev.status,
+      steps: ev.steps || [],
+    });
+    return;
+  }
+  _applyPlanCardState(card, ev);
+  updateCollabModeUI();
+  scrollToBottom(true);
+}
+
+async function _loadSessionPlanState(sessionId){
+  if (!sessionId) return;
+  try {
+    const data = await fetch('/api/sessions/' + encodeURIComponent(sessionId) + '/plan')
+      .then(r => r.json());
+    if (!data || data.detail) return;
+    if (data.plan){
+      const plan = data.plan;
+      const event = {
+        type: 'plan_progress',
+        plan_id: plan.id,
+        status: plan.status,
+        overview: plan.overview,
+        path: plan.markdown_path,
+        version: plan.version,
+        steps: data.steps || [],
+      };
+      const existing = document.querySelector('.plan-card[data-plan-id="' + CSS.escape(String(plan.id)) + '"]');
+      if (existing) _applyPlanCardState(existing, event);
+      else _updatePlanProgress(event);
+    }
+    const draft = data.draft;
+    if (draft && draft.status === 'retry_pending'){
+      _renderPlanGenerationFailure({
+        code: 'plan_generation_failed',
+        draft_id: draft.id,
+        retryable: true,
+        reason_code: draft.error_code,
+        message: draft.error_message || '成员调研已完成，但结构化计划提交失败。',
+      });
+    }
+  } catch (e) {
+    console.warn('load session plan', e);
+  }
 }
 
 function previewPlan(path){
@@ -2624,13 +2870,17 @@ function continuePlanning(){
   if (input) input.focus();
 }
 
-async function approvePlan(){
-  if (!currentSessionId || _isRunning()) return;
+async function approvePlan(planId){
+  if (!currentSessionId || !planId || _isRunning()) return;
   setRunning(true);
   showThinking();
   let data;
   try {
-    const res = await fetch('/api/sessions/' + encodeURIComponent(currentSessionId) + '/approve-plan', {method:'POST'});
+    const res = await fetch('/api/sessions/' + encodeURIComponent(currentSessionId) + '/approve-plan', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({plan_id: planId}),
+    });
     data = await res.json();
     if (!res.ok || !data.task_id) {
       const detail = data && data.detail;
@@ -2643,6 +2893,10 @@ async function approvePlan(){
     return;
   }
   _syncCollaborationMode('agent');
+  const approvedCard = document.querySelector(
+    '.plan-card[data-plan-id="' + CSS.escape(String(planId)) + '"]'
+  );
+  if (approvedCard) _applyPlanCardState(approvedCard, {plan_id: planId, status: 'running'});
   const message = data.message || '已批准计划，开始执行。';
   const approveUserNode = appendUserMsg(message, data.message_id);
   if (data.message_id && approveUserNode) approveUserNode.dataset.messageId = data.message_id;

@@ -69,6 +69,8 @@ class EventType(StrEnum):
     INTERRUPTED = "interrupted"
     STEP_START = "step_start"
     PLAN_READY = "plan_ready"
+    PLAN_PROGRESS = "plan_progress"
+    COORDINATOR_LLM = "coordinator_llm"
 
     # 文本
     TEXT_DELTA = "text_delta"

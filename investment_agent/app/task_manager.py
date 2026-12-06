@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 # 渲染事件类型：这些事件需要缓冲用于重连回放（委派层事件另由 depth 判定）
 _RENDER_EVENTS = frozenset({
     EventType.TEXT_DELTA, EventType.TOOL_CALL, EventType.TOOL_RESULT,
-    EventType.SLOW_THINK, EventType.PLAN_READY, EventType.DONE,
+    EventType.SLOW_THINK, EventType.PLAN_READY, EventType.PLAN_PROGRESS, EventType.DONE,
     EventType.ERROR, EventType.INTERRUPTED,
     # 群聊（多 Agent）
     EventType.ROUTE, EventType.MEMBER_TURN_START, EventType.MEMBER_TURN_END,
@@ -44,7 +44,7 @@ class _TaskState:
         "task_id", "session_id", "engine", "runner", "config",
         "buffer", "subscribers", "status", "done",
         "accumulated_text", "asyncio_task", "last_step",
-        "assistant_saved",
+        "assistant_saved", "terminal_event",
     )
 
     def __init__(
@@ -68,6 +68,7 @@ class _TaskState:
         self.asyncio_task: asyncio.Task | None = None
         self.last_step: int = 0
         self.assistant_saved: bool = False
+        self.terminal_event: str | None = None
 
 
 class TaskManager:
@@ -120,6 +121,7 @@ class TaskManager:
         except asyncio.CancelledError:
             logger.info("Task %s was cancelled", state.task_id)
             state.status = "error"
+            state.terminal_event = "interrupted"
         except Exception as e:
             logger.exception("Task %s failed with exception", state.task_id)
             await self._broadcast(state, {"type": "error", "message": str(e)})
@@ -167,6 +169,20 @@ class TaskManager:
                 await self._fire_terminal_hooks(hooks, state.engine, state.last_step, event)
                 await self._update_session_usage(state, event)
                 cost_logged = True
+            if (
+                event_type in ("done", "error", "interrupted")
+                and not is_delegated
+                and state.terminal_event is None
+            ):
+                state.terminal_event = event_type
+                finalize_plan = getattr(state.runner, "finalize_approved_plan", None)
+                if finalize_plan:
+                    try:
+                        await finalize_plan(event_type)
+                    except Exception:
+                        logger.exception(
+                            "Failed to finalize approved plan for task %s", state.task_id
+                        )
 
             # 缓冲渲染事件并广播给订阅者（包括委派层事件）
             # - 委派层事件 type 与主层同名，仅靠 depth 区分，无需再加前缀
@@ -220,6 +236,17 @@ class TaskManager:
             await self._safe_save_snapshot(state)
         except Exception:
             logger.exception("Failed to save context snapshot for task %s", task_id)
+
+        if state.terminal_event is None:
+            event_type = "error" if state.status == "error" else "interrupted"
+            finalize_plan = getattr(state.runner, "finalize_approved_plan", None)
+            if finalize_plan:
+                try:
+                    await finalize_plan(event_type)
+                except Exception:
+                    logger.exception(
+                        "Failed to finalize approved plan for task %s", task_id
+                    )
 
         # 清理引擎（从注册表中移除）
         try:

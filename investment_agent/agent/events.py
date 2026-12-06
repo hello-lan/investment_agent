@@ -48,6 +48,9 @@ def _detail_done(event: dict) -> dict:
 
 def _detail_error(event: dict) -> dict:
     detail = {"message": event.get("message")}
+    for key in ("code", "reason_code", "draft_id", "retryable"):
+        if key in event:
+            detail[key] = event.get(key)
     if event.get("budget_status"):
         detail["budget_status"] = event["budget_status"]
     if event.get("recent_tool_calls"):
@@ -139,6 +142,36 @@ def _detail_host_message(event: dict) -> dict:
     }
 
 
+def _detail_plan_progress(event: dict) -> dict:
+    return {
+        "plan_id": event.get("plan_id"),
+        "status": event.get("status"),
+        "steps": event.get("steps"),
+    }
+
+
+def _detail_coordinator_llm(event: dict) -> dict:
+    return {
+        key: event.get(key)
+        for key in (
+            "purpose",
+            "mode",
+            "success",
+            "stop_reason",
+            "content_chars",
+            "tool_names",
+            "raw_tool_call_count",
+            "discarded_tool_call_count",
+            "parse_warnings",
+            "max_tokens",
+            "elapsed_ms",
+            "error_code",
+            "error_type",
+        )
+        if key in event
+    }
+
+
 # ── Dispatch table ───────────────────────────────────────────────────
 
 _DETAIL_BUILDERS: dict[str, Callable[[dict], dict]] = {
@@ -158,6 +191,8 @@ _DETAIL_BUILDERS: dict[str, Callable[[dict], dict]] = {
     "member_turn_start": _detail_member_turn_start,
     "member_turn_end": _detail_member_turn_end,
     "host_message": _detail_host_message,
+    "plan_progress": _detail_plan_progress,
+    "coordinator_llm": _detail_coordinator_llm,
 }
 
 
@@ -247,6 +282,8 @@ _TABLE_OWNED_TYPES = frozenset({
     "done",
     "step_start",
     "plan_ready",
+    "plan_progress",
+    "coordinator_llm",
 })
 
 

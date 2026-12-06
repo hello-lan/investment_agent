@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..constants import SkillType
@@ -17,6 +17,7 @@ class ParsedSkill:
     skill_dir: Path
     main_md_path: Path
     body: str  # Markdown 正文（不含 frontmatter）
+    capabilities: list[str] = field(default_factory=list)
 
 
 def _parse_frontmatter(text: str) -> tuple[dict, str]:
@@ -122,6 +123,9 @@ def parse_skill_markdown(md_path: Path) -> ParsedSkill:
     depends_on = meta.get("depends_on", [])
     if not isinstance(depends_on, list):
         depends_on = []
+    capabilities = meta.get("capabilities", [])
+    if not isinstance(capabilities, list):
+        capabilities = []
 
     schema = meta.get("schema")
     if not isinstance(schema, dict):
@@ -158,4 +162,5 @@ def parse_skill_markdown(md_path: Path) -> ParsedSkill:
         skill_dir=md_path.parent,
         main_md_path=md_path,
         body=body,
+        capabilities=[str(item) for item in capabilities if str(item).strip()],
     )

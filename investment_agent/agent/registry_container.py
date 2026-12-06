@@ -45,6 +45,7 @@ class AgentRegistry:
                 "name": t.name,
                 "description": t.description,
                 "auto_bound": t.name in self.auto_bound_tools,
+                "capability_tags": list(getattr(t, "capability_tags", ()) or ()),
             }
             for t in self.tools.values()
         ]

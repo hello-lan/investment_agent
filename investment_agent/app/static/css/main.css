@@ -660,6 +660,79 @@ body.tree-path-dragging .file-drawer-overlay {
   white-space: pre-wrap;
   word-break: break-word;
 }
+.plan-failure-card {
+  border-color: var(--c-danger-border);
+  background: var(--c-danger-bg);
+}
+.plan-failure-hint {
+  margin-top: 8px;
+  color: var(--c-text-3);
+  font-size: var(--fs-sm);
+}
+.plan-step-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+.plan-step-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid var(--c-border-light);
+  border-radius: var(--r-sm);
+  background: var(--c-bg);
+  font-size: var(--fs-sm);
+}
+.plan-step-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-full);
+  background: var(--c-primary-lighter);
+  color: var(--c-primary);
+  font-size: var(--fs-xs);
+}
+.plan-step-title {
+  min-width: 0;
+  color: var(--c-text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plan-step-deps {
+  grid-column: 2;
+  color: var(--c-text-4);
+  font-size: var(--fs-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plan-step-status {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  padding: 2px 7px;
+  border-radius: var(--r-full);
+  background: var(--c-primary-lighter);
+  color: var(--c-text-3);
+  white-space: nowrap;
+}
+.plan-step-status.is-running {
+  color: var(--c-primary);
+  background: var(--c-primary-light);
+}
+.plan-step-status.is-done {
+  color: var(--c-success);
+  background: var(--c-success-bg, #e8f5e9);
+}
+.plan-step-status.is-error,
+.plan-step-status.is-blocked {
+  color: var(--c-danger);
+  background: var(--c-danger-bg, #fdecea);
+}
 .plan-card-preview {
   display: flex;
   align-items: center;

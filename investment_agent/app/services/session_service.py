@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+import shutil
 import uuid
 from datetime import datetime, timezone
 
 from ...agent.context.auxiliary_tasks import TITLE_MAX_CHARS, generate_session_title
+from ...config import ROOT_DIR
 from ..config_factory import get_utility_provider
 from ..db import get_db
 
@@ -56,7 +58,7 @@ class SessionService:
 
             cursor = await db.execute(
                 "SELECT id, role, content, tool_calls, token_usage, "
-                "speaker, speaker_name, task_id, created_at "
+                "speaker, speaker_name, task_id, group_task_id, created_at "
                 "FROM messages WHERE session_id = ? ORDER BY created_at",
                 (session_id,),
             )
@@ -98,6 +100,15 @@ class SessionService:
         """删除会话及其关联消息。"""
         async with get_db() as db:
             await db.execute(
+                "DELETE FROM group_plan_drafts WHERE session_id = ?", (session_id,)
+            )
+            await db.execute(
+                "DELETE FROM group_tasks WHERE session_id = ?", (session_id,)
+            )
+            await db.execute(
+                "DELETE FROM group_plans WHERE session_id = ?", (session_id,)
+            )
+            await db.execute(
                 "DELETE FROM messages WHERE session_id = ?", (session_id,)
             )
             await db.execute(
@@ -107,6 +118,10 @@ class SessionService:
                 "DELETE FROM sessions WHERE id = ?", (session_id,)
             )
             await db.commit()
+        plans_dir = (ROOT_DIR / "data" / "plans").resolve()
+        plan_dir = (plans_dir / session_id).resolve()
+        if plan_dir.parent == plans_dir:
+            shutil.rmtree(plan_dir, ignore_errors=True)
 
     @staticmethod
     async def fork_session_at_message(
@@ -143,7 +158,7 @@ class SessionService:
             created_at = target["created_at"] or ""
             cursor = await db.execute(
                 "SELECT role, content, tool_calls, token_usage, "
-                "speaker, speaker_name, created_at "
+                "speaker, speaker_name, group_task_id, created_at "
                 "FROM messages WHERE session_id = ? AND created_at <= ? "
                 "ORDER BY created_at",
                 (source_session_id, created_at),
@@ -181,8 +196,8 @@ class SessionService:
                 await db.execute(
                     "INSERT INTO messages "
                     "(id, session_id, role, content, tool_calls, token_usage, "
-                    " speaker, speaker_name, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " speaker, speaker_name, group_task_id, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         str(uuid.uuid4()),
                         new_session_id,
@@ -192,6 +207,7 @@ class SessionService:
                         r["token_usage"],
                         r["speaker"],
                         r["speaker_name"],
+                        None,
                         r["created_at"],
                     ),
                 )

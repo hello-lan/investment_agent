@@ -42,6 +42,8 @@ class AgentRunner:
         self._context_result: ContextResult | None = None
         self._assistant_content: str = ""
         self._turn_user_message_id: str | None = None
+        self._approved_plan: dict | None = None
+        self._approved_plan_task_id: str | None = None
 
     # ── Public API ────────────────────────────────────────────────────────
 
@@ -52,6 +54,7 @@ class AgentRunner:
         message: str,
         context_mode: str | None = None,
         collaboration_mode: str | None = None,
+        approved_plan: dict | None = None,
     ) -> tuple[str, str]:
         """准备对话：创建会话、保存用户消息、创建引擎、注册工具。
 
@@ -59,6 +62,8 @@ class AgentRunner:
             (task_id, session_id)
         """
         self._config = config
+        self._approved_plan = approved_plan
+        self._approved_plan_task_id = None
 
         # 1. 创建或复用会话
         await self._storage.create_or_get_session(
@@ -79,6 +84,13 @@ class AgentRunner:
         self._turn_user_message_id = await self._storage.save_user_message(
             session_id, message, task_id=engine.task_id,
         )
+        if self._approved_plan:
+            self._approved_plan_task_id = engine.task_id
+            await self._storage.update_plan_status(
+                self._approved_plan["id"],
+                "running",
+                run_task_id=engine.task_id,
+            )
 
         engine_registry.register(engine)
         return engine.task_id, session_id
@@ -93,6 +105,8 @@ class AgentRunner:
         与 start() 相同但跳过 save_user_message()，因为用户消息已在 DB 中。
         """
         self._config = config
+        self._approved_plan = None
+        self._approved_plan_task_id = None
 
         # 1. 复用已有会话
         await self._storage.create_or_get_session(
@@ -137,6 +151,7 @@ class AgentRunner:
         # 1. 加载历史消息（chat 只含可见对话，full 用最新完整快照）
         mode = await self._storage.get_context_mode(engine.session_id)
         messages = await self._storage.load_messages(engine.session_id, mode=mode)
+        messages = self._inject_approved_plan(messages)
 
         # 2. 上下文管理
         context_mgr = self._context or ContextManager(
@@ -183,12 +198,69 @@ class AgentRunner:
         """本轮用户消息 id，供上下文快照关联。"""
         return self._turn_user_message_id
 
+    @property
+    def approved_plan_id(self) -> str | None:
+        if not self._approved_plan:
+            return None
+        return str(self._approved_plan.get("id") or "") or None
+
+    async def finalize_approved_plan(self, terminal_event: str) -> None:
+        """Write the execution outcome back to the approved plan record."""
+        plan_id = self.approved_plan_id
+        if not plan_id:
+            return
+        status = {
+            "done": "completed",
+            "error": "failed",
+            "interrupted": "interrupted",
+        }.get(terminal_event, "failed")
+        await self._storage.update_plan_status(
+            plan_id,
+            status,
+            run_task_id=self._approved_plan_task_id,
+            finished=True,
+        )
+
     def full_messages(self, task_id: str) -> list[dict]:
         """本轮结束时引擎里的完整消息列表（深拷贝）。"""
         engine = engine_registry.get(task_id)
         if not engine:
             return []
         return engine.messages_snapshot()
+
+    def _inject_approved_plan(self, messages: list[dict]) -> list[dict]:
+        """Append the approved database snapshot to the current user turn."""
+        plan = self._approved_plan
+        if not plan:
+            return messages
+        markdown = str(plan.get("markdown_text") or "").strip()
+        if not markdown:
+            return messages
+        plan_id = str(plan.get("id") or "")
+        version = plan.get("version")
+        content_hash = str(plan.get("content_hash") or "")
+        snapshot = (
+            "## 已批准计划（不可变快照）\n"
+            f"- plan_id: {plan_id}\n"
+            f"- version: {version or 'unknown'}\n"
+            f"- content_hash: {content_hash or 'unknown'}\n"
+            "以下内容是本轮唯一执行契约。计划未写出的操作不要执行；"
+            "不要用文件系统中的同名文件替代该快照。\n\n"
+            f"{markdown}"
+        )
+        for message in reversed(messages):
+            if message.get("role") != "user":
+                continue
+            current = message.get("content")
+            if isinstance(current, list):
+                message["content"] = [
+                    *current,
+                    {"type": "text", "text": f"\n\n{snapshot}"},
+                ]
+            else:
+                message["content"] = f"{str(current or '').rstrip()}\n\n{snapshot}"
+            break
+        return messages
 
     def set_assistant_content(self, content: str) -> None:
         """设置 assistant 回复内容（由 TaskManager 在任务完成后调用）。"""
@@ -289,7 +361,8 @@ class AgentRunner:
             offload_summary_chars=config.offload_summary_chars,
             subagent_workspace_dir=config.subagent_workspace_dir,
         )
-        plan_mode = collaboration_mode == "plan"
+        plan_mode = collaboration_mode in ("plan", "readonly")
+        include_plan_tool = collaboration_mode == "plan"
         # 用户定义 Subagent 挂载快照（计划模式不挂载，避免越权委派）
         mounted = [] if plan_mode else list(getattr(config, "mounted_subagents", None) or [])
         mounted_by_name = {sa["name"]: sa for sa in mounted if sa.get("name")}
@@ -363,10 +436,18 @@ class AgentRunner:
         )
 
         if plan_mode:
-            from .tools.propose_plan import PLAN_MODE_PROMPT, ProposePlanTool
-            plan_tool = ProposePlanTool(session_id)
-            engine.register_tool(
-                plan_tool.schema, plan_tool.run, risk_level=plan_tool.risk_level,
-            )
-            engine.append_system_prompt(PLAN_MODE_PROMPT)
+            from .tools.propose_plan import PLAN_MODE_PROMPT, READ_ONLY_MODE_PROMPT
+            if include_plan_tool:
+                from .tools.propose_plan import ProposePlanTool
+                plan_tool = ProposePlanTool(
+                    session_id,
+                    storage=self._storage,
+                    run_task_id=engine.task_id,
+                )
+                engine.register_tool(
+                    plan_tool.schema, plan_tool.run, risk_level=plan_tool.risk_level,
+                )
+                engine.append_system_prompt(PLAN_MODE_PROMPT)
+            else:
+                engine.append_system_prompt(READ_ONLY_MODE_PROMPT)
         return engine
