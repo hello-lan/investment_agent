@@ -48,6 +48,8 @@ def _detail_done(event: dict) -> dict:
 
 def _detail_error(event: dict) -> dict:
     detail = {"message": event.get("message")}
+    if event.get("budget_status"):
+        detail["budget_status"] = event["budget_status"]
     if event.get("recent_tool_calls"):
         detail["recent_tool_calls"] = event["recent_tool_calls"]
     return detail
@@ -67,9 +69,16 @@ def _detail_context_trim(event: dict) -> dict:
 
 def _detail_budget_status(event: dict) -> dict:
     return {
+        "own_input_tokens": event.get("own_input_tokens"),
+        "own_output_tokens": event.get("own_output_tokens"),
+        "own_used": event.get("own_used"),
+        "billed_input_tokens": event.get("billed_input_tokens"),
+        "billed_output_tokens": event.get("billed_output_tokens"),
+        "billed_used": event.get("billed_used"),
         "total_used": event.get("total_used"),
         "budget": event.get("budget"),
         "remaining": event.get("remaining"),
+        "aggregate_remaining": event.get("aggregate_remaining"),
         "round": event.get("round"),
         "delegate_id": event.get("delegate_id"),
     }
@@ -185,13 +194,23 @@ def _build_sub_detail(event_type: str, event: dict) -> dict | None:
             "duration_ms": event.get("duration_ms"),
         }
     if event_type == "error":
-        return {**base, "message": event.get("message")}
+        detail = {**base, "message": event.get("message")}
+        if event.get("budget_status"):
+            detail["budget_status"] = event["budget_status"]
+        return detail
     if event_type == "budget_status":
         return {
             **base,
+            "own_input_tokens": event.get("own_input_tokens"),
+            "own_output_tokens": event.get("own_output_tokens"),
+            "own_used": event.get("own_used"),
+            "billed_input_tokens": event.get("billed_input_tokens"),
+            "billed_output_tokens": event.get("billed_output_tokens"),
+            "billed_used": event.get("billed_used"),
             "total_used": event.get("total_used"),
             "budget": event.get("budget"),
             "remaining": event.get("remaining"),
+            "aggregate_remaining": event.get("aggregate_remaining"),
             "round": event.get("round"),
         }
     if event_type == "slow_think":

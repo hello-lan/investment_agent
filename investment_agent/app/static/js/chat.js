@@ -1809,7 +1809,7 @@ function _summarizeToolInput(toolName, rawInput){
   } else if (name === 'read_file' || name === 'write_file' || name === 'list_files') {
     summary = _pickInputField(obj, ['path', 'file_path', 'directory', 'value']);
   } else if (name === 'search_text') {
-    summary = _pickInputField(obj, ['query', 'path', 'value']);
+    summary = _pickInputField(obj, ['queries', 'query', 'path', 'value']);
   } else if (name === 'propose_plan') {
     summary = _pickInputField(obj, ['overview', 'title', 'path', 'value']);
   } else {

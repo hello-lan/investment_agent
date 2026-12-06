@@ -838,9 +838,12 @@ function summarizeGroup(delegateId, events, ctx, depth) {
   if (budget) {
     var bd = parseDetail(budget.detail);
     if (bd.budget != null) {
-      var used = bd.total_used != null ? bd.total_used : 0;
-      budgetText = used > 0
-        ? '🔤 ' + formatNum(used) + ' / ' + formatNum(bd.budget)
+      var ownUsed = bd.own_used != null ? bd.own_used
+        : (bd.total_used != null ? bd.total_used : 0);
+      var totalUsed = bd.total_used != null ? bd.total_used : ownUsed;
+      budgetText = ownUsed > 0 || totalUsed > 0
+        ? '🔤 自身 ' + formatNum(ownUsed) + ' / ' + formatNum(bd.budget)
+          + (totalUsed !== ownUsed ? ' · 合计 ' + formatNum(totalUsed) : '')
         : '🔤 预算上限 ' + formatNum(bd.budget);
     }
   }
@@ -1146,9 +1149,21 @@ function buildStepRow(step, inSubcard) {
     if (detailObj.round != null) detailText += ' · 第 ' + detailObj.round + ' 轮';
     if (detailObj.error) detailText += ' <span class="obs-step-error-tag">失败</span>';
   } else if (step.event_type === 'budget_status') {
-    detailText = '预算 ' + formatNum(detailObj.total_used != null ? detailObj.total_used : 0)
-      + ' / ' + formatNum(detailObj.budget);
-    if (detailObj.remaining != null) detailText += ' · 剩余 ' + formatNum(detailObj.remaining);
+    var ownUsed3 = detailObj.own_used != null ? detailObj.own_used
+      : (detailObj.total_used != null ? detailObj.total_used : 0);
+    var totalUsed3 = detailObj.total_used != null ? detailObj.total_used : ownUsed3;
+    detailText = '自身 ' + formatNum(ownUsed3) + ' / ' + formatNum(detailObj.budget);
+    if (totalUsed3 !== ownUsed3) detailText += ' · 合计 ' + formatNum(totalUsed3);
+    if (detailObj.remaining != null) detailText += ' · 自身剩余 ' + formatNum(detailObj.remaining);
+  } else if (step.event_type === 'error') {
+    detailText = esc(detailObj.message || '执行失败');
+    var errorBudget = detailObj.budget_status;
+    if (errorBudget) {
+      var errorOwn = errorBudget.own_used != null ? errorBudget.own_used : 0;
+      var errorTotal = errorBudget.total_used != null ? errorBudget.total_used : errorOwn;
+      detailText += ' · 自身 ' + formatNum(errorOwn) + ' / ' + formatNum(errorBudget.budget);
+      if (errorTotal !== errorOwn) detailText += ' · 合计 ' + formatNum(errorTotal);
+    }
   } else if (step.event_type.indexOf('slow_think') !== -1) {
     detailText = '🤔 ' + esc(String(detailObj.message || detailObj.content || '').slice(0, 120));
   } else if (step.event_type === 'cache_metrics') {
@@ -1510,9 +1525,12 @@ function _updateGroupHeader(card, step) {
   var et = evtBase(step.event_type);
   if (et === 'budget_status') {
     if (detail.budget == null) return;
-    var used = detail.total_used != null ? detail.total_used : 0;
-    var text = used > 0
-      ? '🔤 ' + formatNum(used) + ' / ' + formatNum(detail.budget)
+    var ownUsed2 = detail.own_used != null ? detail.own_used
+      : (detail.total_used != null ? detail.total_used : 0);
+    var totalUsed2 = detail.total_used != null ? detail.total_used : ownUsed2;
+    var text = ownUsed2 > 0 || totalUsed2 > 0
+      ? '🔤 自身 ' + formatNum(ownUsed2) + ' / ' + formatNum(detail.budget)
+        + (totalUsed2 !== ownUsed2 ? ' · 合计 ' + formatNum(totalUsed2) : '')
       : '🔤 预算上限 ' + formatNum(detail.budget);
     var budgetEl = card.querySelector('.obs-sub-budget');
     if (budgetEl) budgetEl.textContent = text;

@@ -570,9 +570,7 @@ class GroupEngine:
             "avatar": avatar,
             "delegate_id": delegate_id,
             "depth": 1,
-            "budget": member_budget,
-            "total_used": 0,
-            "remaining": member_budget,
+            **TokenMeter().budget_snapshot(member_budget),
         }
 
         # 目录名不能带 `:`（Windows 非法字符），逻辑 session_id 与磁盘目录解耦

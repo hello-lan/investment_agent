@@ -33,7 +33,9 @@ class LoopDetector:
         "Skill": ["name"],
         "list_files": ["path", "pattern", "recursive"],
         "read_file": ["path", "start_line"],
-        "search_text": ["query", "path", "start_line", "end_line"],
+        "search_text": [
+            "query", "queries", "path", "start_line", "end_line",
+        ],
         "write_file": ["path"],
     }
 
@@ -302,11 +304,7 @@ class ToolExecutor:
                 }
                 yield {
                     "type": EventType.BUDGET_STATUS,
-                    "total_used": engine.tokens.total_used,
-                    "budget": engine.token_budget,
-                    "remaining": (
-                        engine.token_budget - engine.tokens.total_used
-                    ),
+                    **engine.tokens.budget_snapshot(engine.token_budget),
                     "delegate_id": did,
                     "depth": engine.subagent_depth + 1,
                 }

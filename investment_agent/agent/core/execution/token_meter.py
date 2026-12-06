@@ -79,6 +79,35 @@ class TokenMeter:
     def total_used(self) -> int:
         return self.total_input + self.total_output
 
+    @property
+    def billed_used(self) -> int:
+        """子 Agent 累计消耗，仅用于费用与总量展示。"""
+        return self.billed_input + self.billed_output
+
+    def budget_snapshot(self, budget: int) -> dict[str, int]:
+        """返回预算事件统一口径。
+
+        ``own_used`` 是当前引擎硬熔断使用的累计量；``total_used`` 额外包含
+        子 Agent 的 billed 用量，仅用于费用/总量展示。两者必须同时输出，
+        避免把聚合用量误认为当前 Agent 的硬预算进度。``input`` 沿用
+        provider 的 prompt token 口径，已经包含 cache read / cache creation；
+        cache 字段只用于成本拆分，不会在 ``own_used`` 中重复相加。
+        """
+        own_used = self.own_used
+        total_used = self.total_used
+        return {
+            "own_input_tokens": self.input,
+            "own_output_tokens": self.output,
+            "own_used": own_used,
+            "billed_input_tokens": self.billed_input,
+            "billed_output_tokens": self.billed_output,
+            "billed_used": self.billed_used,
+            "total_used": total_used,
+            "budget": int(budget),
+            "remaining": int(budget) - own_used,
+            "aggregate_remaining": int(budget) - total_used,
+        }
+
     def usage(self) -> dict[str, int]:
         """done / interrupted 事件里的 usage 字段。"""
         return {

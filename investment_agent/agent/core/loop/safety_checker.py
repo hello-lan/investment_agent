@@ -45,6 +45,9 @@ class SafetyChecker:
                 stop_event={
                     "type": "error",
                     "message": f"Token budget ({engine.token_budget}) exceeded.",
+                    "budget_status": engine.tokens.budget_snapshot(
+                        engine.token_budget,
+                    ),
                 }
             )
 
