@@ -5,6 +5,9 @@ import argparse
 import json
 from pathlib import Path
 
+from anchor_evidence import audit_path_for_output, title_similarity
+from index_common import FINANCIAL_REPORT_SPECS, strip_heading_prefix
+
 
 REQUIRED_FIELDS = ("chapter_id", "title", "line_start", "line_end")
 REQUIRED_FINANCIAL_REPORT_CHAPTERS = {
@@ -16,6 +19,9 @@ REQUIRED_FINANCIAL_REPORT_CHAPTERS = {
     "financial_report_notes",
 }
 ALLOWED_CHILD_PARENTS = {"chapter_02", "chapter_03", "financial_report_notes"}
+FINANCIAL_SPECS_BY_ID = {
+    spec["chapter_id"]: list(spec["aliases"]) for spec in FINANCIAL_REPORT_SPECS
+}
 
 
 def validate_node(node: dict, *, parent_id: str | None = None) -> tuple[list[str], list[str]]:
@@ -73,6 +79,16 @@ def validate(index_data: dict) -> tuple[list[str], list[str]]:
         title = str(chapter.get("title", ""))
         if "财务报告" in title and not title.startswith("财务报告-"):
             errors.append(f"{chapter_id}: should not keep raw 财务报告 parent node")
+        aliases = FINANCIAL_SPECS_BY_ID.get(str(chapter_id))
+        if aliases:
+            candidate_title = title
+            if candidate_title.startswith("财务报告-"):
+                candidate_title = candidate_title[len("财务报告-"):]
+            candidate_title = strip_heading_prefix(candidate_title)
+            if not any(title_similarity(candidate_title, alias) >= 0.86 for alias in aliases):
+                errors.append(
+                    f"{chapter_id}: title does not match expected financial section: {title}"
+                )
 
         if chapter_id in REQUIRED_FINANCIAL_REPORT_CHAPTERS:
             found_financial_report_chapters.add(chapter_id)
@@ -136,6 +152,21 @@ def validate(index_data: dict) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
+def validate_audit(index_path: Path) -> list[str]:
+    """Validate the sibling audit sidecar when present, without breaking old indexes."""
+    audit_path = audit_path_for_output(index_path)
+    if not audit_path.is_file():
+        return []
+    try:
+        audit = json.loads(audit_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"audit file is unreadable: {audit_path}: {exc}"]
+    status = audit.get("status")
+    if status != "ready":
+        return [f"audit status is {status!r}, expected 'ready': {audit_path}"]
+    return []
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Validate a hierarchical annual report chapter index JSON file.")
     parser.add_argument("index_path", type=Path)
@@ -143,6 +174,7 @@ def main() -> int:
 
     index_data = json.loads(args.index_path.read_text(encoding="utf-8"))
     errors, warnings = validate(index_data)
+    errors.extend(validate_audit(args.index_path))
     print(json.dumps({"errors": errors, "warnings": warnings}, ensure_ascii=False, indent=2))
     return 1 if errors else 0
 
