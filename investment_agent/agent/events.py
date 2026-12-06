@@ -156,6 +156,8 @@ def _detail_coordinator_llm(event: dict) -> dict:
         for key in (
             "purpose",
             "mode",
+            "loop_mode",
+            "step",
             "success",
             "stop_reason",
             "content_chars",

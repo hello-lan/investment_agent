@@ -166,6 +166,8 @@ async def init_db() -> None:
                 host_name        TEXT DEFAULT '主持人',  -- 主持人展示名
                 host_model_id    TEXT,                   -- 主持人模型（models 表 id，可空=默认模型）
                 host_prompt      TEXT,                   -- 主持人系统提示词（含路由规则；空=用默认）
+                host_loop_mode   TEXT DEFAULT 'simple',  -- 主持人循环：simple=单步路由 react=多步 ReAct
+                host_max_steps   INTEGER DEFAULT 8,      -- ReAct 主持人最多模型决策步数
                 avatar           TEXT,                   -- 头像相对 data/ 的路径，空=默认群聊头像
                 member_agent_ids TEXT DEFAULT '[]',      -- 成员引用（agents.id JSON 数组，保序）
                 summarize        INTEGER DEFAULT 0,      -- 0=只转发 1=结束前由主持人追加最终答复
@@ -782,6 +784,8 @@ async def init_db() -> None:
             ("groups", "max_rounds", "INTEGER DEFAULT 3"),
             ("groups", "max_members_per_round", "INTEGER DEFAULT 3"),
             ("groups", "route_score_threshold", "REAL DEFAULT 0.6"),
+            ("groups", "host_loop_mode", "TEXT DEFAULT 'simple'"),
+            ("groups", "host_max_steps", "INTEGER DEFAULT 8"),
             ("sessions", "current_task_id", "TEXT"),
             ("sessions", "input_tokens", "INTEGER DEFAULT 0"),
             ("sessions", "output_tokens", "INTEGER DEFAULT 0"),

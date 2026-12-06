@@ -479,6 +479,11 @@ class BaseLoopEngine:
                 ):
                     if isinstance(event, _Value):
                         messages = event.value
+                    elif isinstance(event, _Terminal):
+                        if event.event is not None:
+                            yield event.event
+                        self._messages = messages
+                        return
                     else:
                         yield event
                 self._messages = messages

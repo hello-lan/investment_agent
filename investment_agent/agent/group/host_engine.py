@@ -362,6 +362,7 @@ class PlanResult:
     handoffs: list[dict] = field(default_factory=list)
     dropped: list[dict] = field(default_factory=list)
     finish: bool = False
+    requested_finish: bool = False
     reply: str = ""
     text: str = ""
     finish_reason: str = ""
@@ -429,6 +430,56 @@ class HostRouter:
                 self._by_key[str(m["name"])] = m
 
     # ── 对外接口 ──────────────────────────────────────────────────
+
+    def react_tools(self, *, planning: bool = False) -> list[dict]:
+        """Return the controlled host tool surface for a ReAct loop."""
+        by_name = {
+            schema["name"]: schema
+            for schema in self._tool_schema
+        }
+        tools = [self._inspect_tool_schema, by_name[ASSIGN_TASK_TOOL_NAME]]
+        tools.append(by_name[ASK_BOT_TOOL_NAME])
+        if planning:
+            tools.append(build_group_plan_tool_schema(self.members))
+        else:
+            tools.append(by_name[FINISH_TOOL_NAME])
+        return tools
+
+    def react_system_prompt(self, *, planning: bool = False) -> str:
+        """Build the system prompt used by the controlled ReAct host loop."""
+        base = (
+            self._plan_proposal_system()
+            if planning
+            else self._system_prompt(1)
+        )
+        if planning:
+            mode_rules = (
+                "\n\n## ReAct 规划循环\n"
+                "工具结果会继续回填给你。成员任务全部是只读调研；可多轮派发和追问，"
+                "但调研充分后必须调用 propose_group_plan。规划结束前不得声称步骤已经执行。"
+            )
+        else:
+            mode_rules = (
+                "\n\n## ReAct 讨论循环\n"
+                "工具结果会继续回填给你。一次响应可并行派发多位成员；收到结果后继续判断"
+                "是否需要追问或派发下一轮，讨论结束时调用 finish_discussion。"
+                "若无需任何成员，可直接输出面向用户的最终答复。"
+            )
+        return base + mode_rules
+
+    def parse_group_plan_call(
+        self, tool_calls: list[Any],
+    ) -> tuple[GroupPlan | None, str]:
+        """Parse the first structured plan proposal in one host step."""
+        for call in tool_calls:
+            if getattr(call, "name", "") != PROPOSE_GROUP_PLAN_TOOL_NAME:
+                continue
+            args = self._coerce_args(getattr(call, "input", None))
+            try:
+                return normalize_group_plan(args, self.members), ""
+            except ValueError as exc:
+                return None, str(exc)
+        return None, "没有调用 propose_group_plan"
 
     async def _chat_with_capability_inspection(
         self,
@@ -504,10 +555,18 @@ class HostRouter:
             temperature=self.temperature,
         )
 
-        result = PlanResult(response=resp, text=(resp.content or "").strip())
+        result = self.parse_tool_calls(resp.tool_calls or [])
+        result.response = resp
+        result.text = (resp.content or "").strip()
+        result.finish = result.requested_finish or not result.handoffs
+        return result
+
+    def parse_tool_calls(self, tool_calls: list[Any]) -> PlanResult:
+        """Parse one group-host tool response using the shared routing rules."""
+        result = PlanResult()
         seen: set[str] = set()
         finished = False
-        for call in (resp.tool_calls or []):
+        for call in tool_calls:
             name = getattr(call, "name", "")
             args = self._coerce_args(getattr(call, "input", None))
             if name == FINISH_TOOL_NAME:
@@ -629,6 +688,7 @@ class HostRouter:
                 len(result.handoffs),
             )
             result.handoffs = []
+        result.requested_finish = finished
         result.finish = finished or not result.handoffs
         return result
 

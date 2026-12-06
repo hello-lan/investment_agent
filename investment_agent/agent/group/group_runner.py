@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -28,6 +29,7 @@ from typing import Any, AsyncGenerator
 
 from ...config import ROOT_DIR
 from ..constants import EventType, event_depth
+from ..core.loop._signals import _Value
 from ..core.assembly.engine_registry import engine_registry
 from ..core.execution.token_meter import TokenMeter
 from ..llm.provider import ModelProvider
@@ -35,10 +37,22 @@ from ..paths import safe_dirname
 from ..tools.propose_plan import plan_file_path, plan_relpath
 from .capabilities import (
     ExecutionRequirements,
+    capability_payload_json,
     capability_error_text,
+    inspect_capability_payload,
     validate_execution_requirements,
 )
-from .host_engine import HostRouter, RESEARCH_BRIEF_MAX_CHARS
+from .host_engine import (
+    ASK_BOT_TOOL_NAME,
+    ASSIGN_TASK_TOOL_NAME,
+    CAPABILITY_INSPECT_TOOL_NAME,
+    FINISH_TOOL_NAME,
+    PLAN_PROPOSAL_MAX_TOKENS,
+    PROPOSE_GROUP_PLAN_TOOL_NAME,
+    HostRouter,
+    RESEARCH_BRIEF_MAX_CHARS,
+)
+from .host_react import GroupHostReactEngine, HostActionResult
 from .member_engine import build_member_engine
 from .planning import compact_research_text, plan_step_states, ready_step_ids
 
@@ -50,6 +64,7 @@ HOST_SPEAKER = "host"
 # 内部事件：并行成员完成后投递给轮次聚合器
 _MEMBER_DONE = "__member_done__"
 _ROUND_DONE = "__round_done__"
+_REACT_TERMINAL = "__react_terminal__"
 
 # 成员内部事件中允许透传到前端的类型（避免 llm_request 等大 payload 上送）
 _MEMBER_FORWARD_TYPES = {
@@ -223,6 +238,15 @@ class GroupEngine:
             self.group.get("max_members_per_round"), _DEFAULT_MAX_MEMBERS_PER_ROUND
         )
         self.summarize = bool(self.group.get("summarize"))
+        self.host_loop_mode = (
+            self.group.get("host_loop_mode")
+            if self.group.get("host_loop_mode") in ("simple", "react")
+            else "simple"
+        )
+        self.host_max_steps = _as_positive_int(
+            self.group.get("host_max_steps"), 8
+        )
+        self.host_max_steps = min(30, max(1, self.host_max_steps))
         self.temperature = 0.3
         self.route_score_threshold = HostRouter._clamp_threshold(
             self.group.get("route_score_threshold")
@@ -243,6 +267,8 @@ class GroupEngine:
         self._last_round_outputs: list[dict] = []
         self._spoken_members: list[dict] = []
         self._task_results: dict[str, dict] = {}
+        self._react_research_outputs: list[dict] = []
+        self._react_plan_ready: dict | None = None
         self._started_at = 0.0
 
         self._router = HostRouter(
@@ -314,12 +340,21 @@ class GroupEngine:
             return
 
         if self.collaboration_mode == "plan":
-            async for event in self._run_planning_mode(direct_members):
-                yield event
+            if self.host_loop_mode == "react" and not direct_members:
+                async for event in self._run_react_planning_mode():
+                    yield event
+            else:
+                async for event in self._run_planning_mode(direct_members):
+                    yield event
             return
 
         if not self.provider and not direct_members:
             yield {"type": EventType.ERROR, "message": "群聊主持人未配置可用模型"}
+            return
+
+        if self.host_loop_mode == "react" and not direct_members:
+            async for event in self._run_react_discussion():
+                yield event
             return
 
         try:
@@ -518,6 +553,541 @@ class GroupEngine:
                     "retryable": True,
                 })
             yield payload
+
+    # ── 主持人 ReAct 循环 ────────────────────────────────────────
+
+    async def _run_react_discussion(self) -> AsyncGenerator[dict, None]:
+        """Run one group discussion through the reusable ReAct engine."""
+        initial = self._router._render_plan_input(
+            self.timeline,
+            max(1, self._rounds_used + 1),
+            [],
+            await self.storage.list_run_group_tasks(self.task_id),
+        )
+        engine = GroupHostReactEngine(
+            session_id=self.session_id,
+            provider=self.provider,
+            tools=self._router.react_tools(planning=False),
+            system_prompt=self._router.react_system_prompt(planning=False),
+            max_steps=self.host_max_steps,
+            max_tokens=1600,
+            action_executor=self._execute_react_discussion_actions,
+        )
+        engine.bind_interrupt_event(self._interrupt)
+
+        terminal: dict | None = None
+        engine_error = ""
+        interrupted = False
+        try:
+            async for event in engine.run([{"role": "user", "content": initial}]):
+                event_type = event.get("type")
+                if event_type == _REACT_TERMINAL:
+                    terminal = event
+                elif event_type == EventType.INTERRUPTED:
+                    interrupted = True
+                elif event_type == EventType.ERROR and event_depth(event) == 0:
+                    engine_error = str(event.get("message") or "")
+                elif (
+                    event_type in {
+                        EventType.COORDINATOR_LLM,
+                        EventType.ROUND_START,
+                        EventType.ROUTE,
+                        EventType.GROUP_NOTICE,
+                        EventType.MEMBER_TURN_START,
+                        EventType.MEMBER_TURN_END,
+                    }
+                    or event_depth(event) > 0
+                ):
+                    yield event
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self._absorb_host_engine(engine)
+            _log.exception("群聊 ReAct 讨论失败 session=%s", self.session_id)
+            yield {"type": EventType.ERROR, "message": f"群聊 ReAct 执行失败：{exc}"}
+            return
+
+        self._absorb_host_engine(engine)
+        if interrupted:
+            yield self._interrupted_event()
+            return
+
+        if engine_error:
+            yield {
+                "type": EventType.GROUP_NOTICE,
+                "round": self._rounds_used,
+                "message": (
+                    f"主持人 ReAct 已停止：{engine_error}"
+                    if "Max steps" not in engine_error
+                    else f"主持人 ReAct 已达到最大步数 {self.host_max_steps}。"
+                ),
+            }
+
+        final_text = str((terminal or {}).get("final_text") or "").strip()
+        if not final_text:
+            final_text = engine.final_text.strip()
+        if not self.summarize and self._spoken_members:
+            final_text = ""
+        if not final_text and not self._spoken_members:
+            final_text = await self._answer_directly(max(1, self._rounds_used))
+        if not final_text and self._should_emit_final("react_finish"):
+            final_text = await self._final_summary()
+
+        if final_text:
+            await self._emit_and_save_host(final_text)
+            yield {
+                "type": EventType.HOST_MESSAGE,
+                "speaker": HOST_SPEAKER,
+                "speaker_name": self.host_name,
+                "content": final_text,
+                "round": self._rounds_used,
+                "loop_mode": "react",
+            }
+            self.timeline.append(
+                self._timeline_item(HOST_SPEAKER, self.host_name, final_text)
+            )
+
+        yield self._done_event()
+
+    async def _run_react_planning_mode(self) -> AsyncGenerator[dict, None]:
+        """Run read-only ReAct research and require a structured plan proposal."""
+        if not self.provider:
+            yield {"type": EventType.ERROR, "message": "群聊主持人未配置可用模型"}
+            return
+
+        self._react_research_outputs = []
+        self._react_plan_ready = None
+        user_input = (
+            self._router._render_timeline(self.timeline)
+            + "\n\n## 开始规划调研\n"
+            "先判断是否需要成员只读调研；需要时调用 assign_task（可多位）或 ask_bot，"
+            "调研充分后调用 propose_group_plan。"
+        )
+        engine = GroupHostReactEngine(
+            session_id=self.session_id,
+            provider=self.provider,
+            tools=self._router.react_tools(planning=True),
+            system_prompt=self._router.react_system_prompt(planning=True),
+            max_steps=self.host_max_steps,
+            max_tokens=PLAN_PROPOSAL_MAX_TOKENS,
+            action_executor=self._execute_react_planning_actions,
+            planning=True,
+        )
+        engine.bind_interrupt_event(self._interrupt)
+
+        engine_error = ""
+        interrupted = False
+        try:
+            async for event in engine.run([{"role": "user", "content": user_input}]):
+                event_type = event.get("type")
+                if event_type == EventType.PLAN_READY:
+                    self._react_plan_ready = event
+                elif event_type == EventType.INTERRUPTED:
+                    interrupted = True
+                elif event_type == EventType.ERROR and event_depth(event) == 0:
+                    engine_error = str(event.get("message") or "")
+                elif (
+                    event_type in {
+                        EventType.COORDINATOR_LLM,
+                        EventType.ROUND_START,
+                        EventType.ROUTE,
+                        EventType.GROUP_NOTICE,
+                        EventType.MEMBER_TURN_START,
+                        EventType.MEMBER_TURN_END,
+                    }
+                    or event_depth(event) > 0
+                ):
+                    yield event
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self._absorb_host_engine(engine)
+            _log.exception("群聊 ReAct 规划失败 session=%s", self.session_id)
+            try:
+                draft = await self.storage.create_group_plan_draft(
+                    session_id=self.session_id,
+                    source_task_id=self.task_id,
+                    source_user_message_id=self.turn_user_message_id,
+                    research_outputs=list(self._react_research_outputs),
+                )
+                await self.storage.update_group_plan_draft(
+                    draft["id"],
+                    "retry_pending",
+                    error_code="react_planning_failed",
+                    error_message=str(exc),
+                )
+            except Exception:  # noqa: BLE001
+                _log.exception("群聊 ReAct 规划失败草稿写入失败 session=%s", self.session_id)
+            yield {
+                "type": EventType.ERROR,
+                "message": f"群聊 ReAct 规划失败：{exc}",
+                "code": "plan_generation_failed",
+                "reason_code": "react_planning_failed",
+                "retryable": True,
+            }
+            return
+
+        self._absorb_host_engine(engine)
+        if interrupted:
+            yield self._interrupted_event()
+            return
+        if self._react_plan_ready:
+            yield self._react_plan_ready
+            yield self._done_event()
+            return
+
+        research_outputs = list(self._react_research_outputs)
+        try:
+            draft = await self.storage.create_group_plan_draft(
+                session_id=self.session_id,
+                source_task_id=self.task_id,
+                source_user_message_id=self.turn_user_message_id,
+                research_outputs=research_outputs,
+            )
+        except Exception as exc:  # noqa: BLE001
+            _log.exception("群计划草稿保存失败 session=%s", self.session_id)
+            yield {
+                "type": EventType.ERROR,
+                "message": f"群计划草稿保存失败：{exc}",
+                "code": "plan_draft_save_failed",
+                "retryable": False,
+            }
+            return
+
+        if engine_error:
+            yield {
+                "type": EventType.GROUP_NOTICE,
+                "round": self._rounds_used,
+                "message": (
+                    f"主持人 ReAct 规划已进入修复回退：{engine_error}"
+                    if "Max steps" not in engine_error
+                    else f"主持人 ReAct 已达到最大步数 {self.host_max_steps}，尝试修复计划。"
+                ),
+            }
+        async for event in self._compile_plan_proposal(
+            self._timeline_without_research(research_outputs),
+            research_outputs,
+            draft,
+        ):
+            yield event
+
+    async def _execute_react_discussion_actions(self, tool_calls):
+        async for event in self._execute_react_actions(tool_calls, planning=False):
+            yield event
+
+    async def _execute_react_planning_actions(self, tool_calls):
+        async for event in self._execute_react_actions(tool_calls, planning=True):
+            yield event
+
+    async def _execute_react_actions(self, tool_calls, *, planning: bool):
+        """Translate one controlled host tool batch into group events/results."""
+        inspect_results: dict[str, str] = {}
+        actionable = []
+        for call in tool_calls:
+            if call.name == CAPABILITY_INSPECT_TOOL_NAME:
+                args = self._router._coerce_args(call.input)
+                inspect_results[call.id] = capability_payload_json(
+                    inspect_capability_payload(self.members, args.get("member"))
+                )
+            else:
+                actionable.append(call)
+
+        tool_results: list[dict] = []
+        has_error = False
+
+        def add_result(call, content: str, *, error: bool = False) -> None:
+            nonlocal has_error
+            tool_results.append({
+                "type": "tool_result",
+                "tool_use_id": call.id,
+                "content": str(content),
+            })
+            has_error = has_error or error
+
+        for call in tool_calls:
+            if call.id in inspect_results:
+                add_result(call, inspect_results[call.id])
+
+        plan_calls = [
+            call for call in actionable
+            if call.name == PROPOSE_GROUP_PLAN_TOOL_NAME
+        ]
+        if planning and plan_calls:
+            if len(actionable) > 1:
+                for call in actionable:
+                    add_result(
+                        call,
+                        "提交计划时必须单独调用 propose_group_plan，"
+                        "不能与派发或追问混在同一步。",
+                        error=True,
+                    )
+                yield _Value(HostActionResult(tool_results, has_error=True))
+                return
+            plan, error = self._router.parse_group_plan_call(actionable)
+            if plan is None:
+                add_result(plan_calls[0], f"计划校验失败：{error}", error=True)
+                yield _Value(HostActionResult(tool_results, has_error=True))
+                return
+            plan_ready, save_error = await self._save_react_group_plan(plan)
+            if plan_ready is None:
+                add_result(plan_calls[0], f"计划保存失败：{save_error}", error=True)
+                yield _Value(HostActionResult(tool_results, has_error=True))
+                return
+            add_result(plan_calls[0], "群计划已提交，等待用户批准。")
+            yield _Value(HostActionResult(
+                tool_results,
+                terminal={
+                    **plan_ready,
+                    "stop_reason": "plan",
+                },
+            ))
+            return
+
+        parsed = self._router.parse_tool_calls(actionable)
+        if not planning and parsed.requested_finish:
+            for call in actionable:
+                if call.name == FINISH_TOOL_NAME:
+                    add_result(call, "讨论已结束。")
+                else:
+                    add_result(
+                        call,
+                        "同一响应已调用 finish_discussion，任务派发被忽略。",
+                        error=True,
+                    )
+            self._tool_calls += len(actionable)
+            yield _Value(HostActionResult(
+                tool_results,
+                has_error=has_error,
+                terminal={
+                    "type": _REACT_TERMINAL,
+                    "stop_reason": "finish",
+                    "final_text": parsed.reply,
+                },
+            ))
+            return
+
+        handoffs = list(parsed.handoffs)
+        if planning:
+            for handoff in handoffs:
+                handoff["planning_mode"] = True
+                instruction = str(handoff.get("instruction") or "").strip()
+                handoff["instruction"] = (
+                    "只读调研，不要修改文件、执行命令或脚本。"
+                    "请只输出不超过 3500 字的紧凑调研简报，固定使用以下标题："
+                    "## 已核实事实、## 数据缺口、## 风险与依赖、"
+                    "## 建议步骤、## 验收要点。"
+                    "每条事实必须带来源；不要输出完整最终报告、长篇表格或计划 ID。\n\n"
+                    + instruction
+                )
+
+        wave_results: list[dict] = []
+        wave_reason = ""
+        if handoffs:
+            async for event in self._run_react_wave(handoffs, planning=planning):
+                if isinstance(event, _Value):
+                    wave_results = event.value.get("results") or []
+                    wave_reason = str(event.value.get("reason") or "")
+                else:
+                    yield event
+
+        prepared_by_member = {
+            str(item.get("member")): item
+            for item in handoffs
+            if item.get("group_task_id")
+        }
+        result_by_task = {
+            str(item.get("group_task_id")): item
+            for item in wave_results
+            if item.get("group_task_id")
+        }
+        handoff_by_member = {
+            str(item.get("member")): item for item in handoffs
+        }
+
+        for call in actionable:
+            if call.name not in {
+                ASSIGN_TASK_TOOL_NAME,
+                ASK_BOT_TOOL_NAME,
+                FINISH_TOOL_NAME,
+                PROPOSE_GROUP_PLAN_TOOL_NAME,
+            }:
+                add_result(call, f"不支持的主持人工具：{call.name}", error=True)
+                continue
+            if call.name == FINISH_TOOL_NAME:
+                add_result(
+                    call,
+                    "规划模式没有 finish_discussion；请提交计划。"
+                    if planning else "讨论已结束。",
+                    error=planning,
+                )
+                continue
+            if call.name == PROPOSE_GROUP_PLAN_TOOL_NAME:
+                add_result(call, "planning 模式下不能在派发同一响应中提交计划。", error=True)
+                continue
+            args = self._router._coerce_args(call.input)
+            member = self._router.resolve_member(args.get("member"))
+            member_id = str((member or {}).get("id") or args.get("member") or "")
+            handoff = handoff_by_member.get(member_id)
+            prepared = prepared_by_member.get(member_id)
+            task = result_by_task.get(str((prepared or {}).get("group_task_id")))
+            if not handoff or not prepared or task is None:
+                add_result(
+                    call,
+                    (
+                        "任务未执行：成员无效、重复派发、能力预检失败"
+                        + ("，或已达到最大讨论轮数。" if wave_reason == "max_rounds" else "。")
+                    ),
+                    error=True,
+                )
+                continue
+            payload = {
+                "task_id": prepared.get("group_task_id"),
+                "member": member_id,
+                "member_name": (member or {}).get("name") or member_id,
+                "status": "error" if task.get("error") else "done",
+                "result": str(task.get("text") or "")[:_REFERENCE_MAX_CHARS],
+                "error": task.get("error") or "",
+            }
+            add_result(
+                call,
+                json.dumps(payload, ensure_ascii=False),
+                error=bool(task.get("error")),
+            )
+
+        if not actionable and not inspect_results:
+            has_error = True
+        self._tool_calls += len(actionable)
+        yield _Value(HostActionResult(tool_results, has_error=has_error))
+
+    async def _run_react_wave(
+        self, handoffs: list[dict], *, planning: bool,
+    ) -> AsyncGenerator:
+        if self._rounds_used >= self.max_rounds:
+            yield _Value({"results": [], "reason": "max_rounds"})
+            return
+
+        prepared = await self._prepare_coordinator_tasks(
+            handoffs[: self.max_members_per_round],
+            self._rounds_used + 1,
+        )
+        if not prepared:
+            yield _Value({"results": [], "reason": "no_tasks"})
+            return
+        prepared_by_member = {
+            str(item.get("member")): item for item in prepared
+        }
+        for handoff in handoffs:
+            prepared_item = prepared_by_member.get(str(handoff.get("member")))
+            if prepared_item:
+                handoff.update(prepared_item)
+
+        self._rounds_used += 1
+        round_no = self._rounds_used
+        yield {
+            "type": EventType.ROUND_START,
+            "round": round_no,
+            "max_rounds": self.max_rounds,
+            **({"planning": True} if planning else {}),
+        }
+        yield {
+            "type": EventType.ROUTE,
+            "round": round_no,
+            "speaker": HOST_SPEAKER,
+            "speaker_name": self.host_name,
+            "threshold": self.route_score_threshold,
+            "direct": False,
+            **({"planning": True} if planning else {}),
+            "members": [
+                {
+                    "id": item["member"],
+                    "name": item.get("member_name", item["member"]),
+                    "score": item.get("score"),
+                }
+                for item in prepared
+            ],
+            "skipped": [],
+            "instructions": [item.get("instruction", "") for item in prepared],
+        }
+
+        results = None
+        async for event in self._run_round_parallel(prepared, round_no):
+            if event.get("type") == _ROUND_DONE:
+                results = event.get("results") or []
+            else:
+                yield event
+        results = results or []
+        await self._commit_round([
+            item for item in results if not item.get("persisted")
+        ])
+        self._last_round_outputs = [
+            {
+                "member": item.get("member"),
+                "name": item.get("name"),
+                "text": item.get("text") or "",
+            }
+            for item in results
+            if str(item.get("text") or "").strip()
+        ]
+        if planning:
+            self._react_research_outputs.extend([
+                {
+                    "member": item.get("member"),
+                    "name": item.get("name"),
+                    "text": compact_research_text(
+                        item.get("text") or "", RESEARCH_BRIEF_MAX_CHARS
+                    ),
+                }
+                for item in results
+                if str(item.get("text") or "").strip()
+            ])
+        yield _Value({"results": results, "reason": ""})
+
+    async def _save_react_group_plan(self, plan) -> tuple[dict | None, str]:
+        draft = None
+        try:
+            draft = await self.storage.create_group_plan_draft(
+                session_id=self.session_id,
+                source_task_id=self.task_id,
+                source_user_message_id=self.turn_user_message_id,
+                research_outputs=list(self._react_research_outputs),
+            )
+            path = plan_file_path(self.session_id, self.task_id)
+            rel = plan_relpath(self.session_id, self.task_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(plan.to_markdown().strip(), encoding="utf-8")
+            saved = await self.storage.save_group_plan(
+                self.session_id,
+                self.task_id,
+                plan,
+                rel,
+                source_user_message_id=self.turn_user_message_id,
+            )
+            await self.storage.update_group_plan_draft(
+                draft["id"], "completed", plan_id=saved["id"]
+            )
+            return self._plan_ready_event(saved, plan), ""
+        except Exception as exc:  # noqa: BLE001
+            _log.exception("ReAct 群计划保存失败 session=%s", self.session_id)
+            if draft:
+                try:
+                    await self.storage.update_group_plan_draft(
+                        draft["id"],
+                        "retry_pending",
+                        error_code="plan_save_failed",
+                        error_message=str(exc),
+                    )
+                except Exception:  # noqa: BLE001
+                    _log.exception("ReAct 群计划草稿状态写入失败 draft=%s", draft["id"])
+            return None, str(exc)
+
+    def _absorb_host_engine(self, engine) -> None:
+        self.tokens.add_usage(
+            input_tokens=engine.tokens.input,
+            output_tokens=engine.tokens.output,
+            cache_read_tokens=engine.tokens.cache_read,
+            cache_creation_tokens=engine.tokens.cache_creation,
+        )
+        self._llm_calls += int(getattr(engine, "_llm_call_count", 0) or 0)
 
     # ── 轮次执行（同轮并行隔离） ─────────────────────────────────
 

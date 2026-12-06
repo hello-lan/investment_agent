@@ -106,12 +106,26 @@ def _clamp_threshold(value, default: float = _DEFAULT_ROUTE_SCORE_THRESHOLD) -> 
     return min(1.0, max(0.0, parsed))
 
 
+def _normalize_host_max_steps(value) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return 8
+    return min(30, max(1, parsed))
+
+
 def _row_to_dict(row) -> dict:
     d = dict(row)
     d["member_agent_ids"] = _parse_json_list(d.get("member_agent_ids"))
     d["host_name"] = d.get("host_name") or "主持人"
     d["host_model_id"] = d.get("host_model_id") or ""
     d["host_prompt"] = d.get("host_prompt") or ""
+    d["host_loop_mode"] = (
+        d.get("host_loop_mode")
+        if d.get("host_loop_mode") in ("simple", "react")
+        else "simple"
+    )
+    d["host_max_steps"] = _normalize_host_max_steps(d.get("host_max_steps"))
     d["avatar"] = d.get("avatar") or ""
     d["summarize"] = bool(d.get("summarize"))
     d["show_in_composer"] = bool(d.get("show_in_composer"))
@@ -163,6 +177,8 @@ class GroupService:
         host_name: str = "主持人",
         host_model_id: str = "",
         host_prompt: str = "",
+        host_loop_mode: str = "simple",
+        host_max_steps: int = 8,
         member_agent_ids: list[str] | None = None,
         summarize: bool = False,
         max_turns: int = 5,
@@ -179,10 +195,10 @@ class GroupService:
         async with get_db() as db:
             await db.execute(
                 "INSERT INTO groups (id, name, description, host_name, host_model_id, "
-                "host_prompt, avatar, member_agent_ids, summarize, max_turns, "
+                "host_prompt, host_loop_mode, host_max_steps, avatar, member_agent_ids, summarize, max_turns, "
                 "max_rounds, max_members_per_round, route_score_threshold, "
                 "show_in_composer, composer_sort, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     group_id,
                     name,
@@ -190,6 +206,8 @@ class GroupService:
                     host_name or "主持人",
                     host_model_id or "",
                     host_prompt or "",
+                    host_loop_mode if host_loop_mode in ("simple", "react") else "simple",
+                    _normalize_host_max_steps(host_max_steps),
                     stored_avatar or None,
                     json.dumps(member_agent_ids or [], ensure_ascii=False),
                     1 if summarize else 0,
@@ -214,6 +232,8 @@ class GroupService:
         host_name: str = "主持人",
         host_model_id: str = "",
         host_prompt: str = "",
+        host_loop_mode: str = "simple",
+        host_max_steps: int = 8,
         member_agent_ids: list[str] | None = None,
         summarize: bool = False,
         max_turns: int = 5,
@@ -234,7 +254,8 @@ class GroupService:
                 return False
             await db.execute(
                 "UPDATE groups SET name=?, description=?, host_name=?, host_model_id=?, "
-                "host_prompt=?, avatar=?, member_agent_ids=?, summarize=?, "
+                "host_prompt=?, host_loop_mode=?, host_max_steps=?, avatar=?, "
+                "member_agent_ids=?, summarize=?, "
                 "max_turns=?, max_rounds=?, max_members_per_round=?, route_score_threshold=?, "
                 "show_in_composer=?, composer_sort=?, updated_at=? WHERE id=?",
                 (
@@ -243,6 +264,8 @@ class GroupService:
                     host_name or "主持人",
                     host_model_id or "",
                     host_prompt or "",
+                    host_loop_mode if host_loop_mode in ("simple", "react") else "simple",
+                    _normalize_host_max_steps(host_max_steps),
                     stored_avatar or None,
                     json.dumps(member_agent_ids or [], ensure_ascii=False),
                     1 if summarize else 0,

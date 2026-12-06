@@ -1276,6 +1276,9 @@ async function loadGroupGrid() {
     const summarizeTag = g.summarize
       ? '<span class="skill-type-tag orch">总结</span>'
       : '<span class="skill-type-tag builtin">只转发</span>';
+    const loopTag = g.host_loop_mode === 'react'
+      ? '<span class="skill-type-tag orch">ReAct</span>'
+      : '';
     const shortcutTag = g.show_in_composer
       ? '<span class="agent-shortcut-tag">快捷</span>'
       : '';
@@ -1284,7 +1287,7 @@ async function loadGroupGrid() {
       <div class="sa-row-main">
         <div class="sa-row-head">
           <img class="sa-row-avatar" alt="" src="${esc(groupAvatarSrc(g))}" onerror="this.onerror=null;this.src='${DEFAULT_GROUP_AVATAR}'">
-          <div class="sa-row-title">${summarizeTag}${esc(g.name)}${shortcutTag}</div>
+          <div class="sa-row-title">${summarizeTag}${loopTag}${esc(g.name)}${shortcutTag}</div>
         </div>
         <div class="sa-row-desc" title="${esc(g.description || '')}">${esc(g.description || '暂无描述')}</div>
         <div class="sa-row-meta">
@@ -1321,12 +1324,15 @@ function openGroupModal(item) {
   document.getElementById('groupHostName').value = item?.host_name || '主持人';
   renderGroupHostModelOptions(item?.host_model_id || '');
   document.getElementById('groupHostPrompt').value = item?.host_prompt || '';
+  document.getElementById('groupHostLoopMode').value = item?.host_loop_mode === 'react' ? 'react' : 'simple';
+  document.getElementById('groupHostMaxSteps').value = item?.host_max_steps ?? 8;
   document.getElementById('groupRouteScoreThreshold').value = item?.route_score_threshold ?? 0.6;
   document.getElementById('groupSummarize').checked = !!item?.summarize;
   document.getElementById('groupMaxRounds').value = item?.max_rounds ?? 1;
   document.getElementById('groupMaxMembersPerRound').value = item?.max_members_per_round ?? 1;
   document.getElementById('groupShowInComposer').checked = !!item?.show_in_composer;
   document.getElementById('groupComposerSort').value = item?.composer_sort ?? 0;
+  toggleGroupHostLoopMode();
   toggleGroupComposerSort();
   renderGroupMemberOptions(item?.member_agent_ids || []);
   document.getElementById('groupModalOverlay').classList.add('open');
@@ -1335,6 +1341,11 @@ function openGroupModal(item) {
 function toggleGroupComposerSort() {
   const on = document.getElementById('groupShowInComposer').checked;
   document.getElementById('groupComposerSortRow').classList.toggle('hidden', !on);
+}
+
+function toggleGroupHostLoopMode() {
+  const mode = document.getElementById('groupHostLoopMode').value;
+  document.getElementById('groupHostMaxStepsRow').classList.toggle('hidden', mode !== 'react');
 }
 
 function closeGroupModal() {
@@ -1381,6 +1392,11 @@ async function saveGroup() {
     host_name: document.getElementById('groupHostName').value.trim() || '主持人',
     host_model_id: document.getElementById('groupHostModel').value || '',
     host_prompt: document.getElementById('groupHostPrompt').value,
+    host_loop_mode: document.getElementById('groupHostLoopMode').value || 'simple',
+    host_max_steps: (() => {
+      const value = parseInt(document.getElementById('groupHostMaxSteps').value, 10);
+      return Number.isFinite(value) ? Math.min(30, Math.max(1, value)) : 8;
+    })(),
     route_score_threshold: (() => {
       const v = parseFloat(document.getElementById('groupRouteScoreThreshold').value);
       return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.6;
