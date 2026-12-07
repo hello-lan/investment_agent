@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}投研 Agent{% endblock %}
 {% block head %}
-<link rel="stylesheet" href="/static/css/main.css?v=14">
+<link rel="stylesheet" href="/static/css/main.css?v=15">
 {% endblock %}
 {% block content %}
 <div class="layout">
@@ -55,14 +55,36 @@
       <span class="share-header-spacer" aria-hidden="true"></span>
     </div>
     <div class="center-header" id="centerHeader" style="display:none">
-      <div class="center-header-meta">
-        当前 Agent：<strong id="centerAgentName"></strong>
-        <span class="center-model"> · 模型 <strong id="centerModelName"></strong></span>
+      <div class="center-header-main">
+        <div class="center-header-meta">
+          当前 Agent：<strong id="centerAgentName"></strong>
+          <span class="center-model"> · 模型 <strong id="centerModelName"></strong></span>
+        </div>
+        <div class="group-members" id="groupMembers" hidden>
+          <button type="button" class="group-members-trigger" id="groupMembersToggle"
+            aria-haspopup="dialog" aria-expanded="false" aria-controls="groupMembersPanel">
+            <span class="group-member-avatars" id="groupMemberAvatarStack" aria-hidden="true"></span>
+            <span class="group-members-label">
+              <span class="group-members-label-text">成员 </span><span id="groupMemberCount">0</span>
+            </span>
+            <svg class="group-members-chevron" viewBox="0 0 16 16" fill="none"
+              stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+          </button>
+        </div>
       </div>
       <div class="center-header-usage">
         <span>输入 <strong id="statInput">0</strong></span>
         <span class="center-usage-sep">·</span>
         <span>输出 <strong id="statOutput">0</strong></span>
+      </div>
+      <div class="group-members-panel" id="groupMembersPanel" role="dialog"
+        aria-label="群成员" hidden>
+        <div class="group-members-panel-header">
+          <span>群成员</span>
+          <span class="group-members-panel-count" id="groupMembersPanelCount"></span>
+        </div>
+        <div class="group-members-list" id="groupMembersList"></div>
       </div>
     </div>
     <span id="userMsgCount" hidden>0</span>
@@ -159,5 +181,5 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
 <script src="/static/js/md_charts.js?v=4"></script>
-<script src="/static/js/chat.js?v=24"></script>
+<script src="/static/js/chat.js?v=27"></script>
 {% endblock %}

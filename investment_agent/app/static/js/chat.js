@@ -2,7 +2,7 @@ let currentSessionId=null,currentTaskId=null,currentEventSource=null,totalInputT
 let currentGroupId=null,currentGroup=null;
 let groupMap={};
 let _shareMode=false,_shareExporting=false;
-let allSessions=[],agentMap={},modelMap={},modelList=[];
+let allSessions=[],agentMap={},modelMap={},modelList=[],defaultModelId='';
 let userScrolledUp=false, hasNewContentSinceScroll=false;
 
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
@@ -382,6 +382,7 @@ function enterShareMode(msg){
     }
   }
   _shareMode = true;
+  _setGroupMembersOpen(false);
   const main = document.querySelector('.main');
   if (main) main.classList.add('share-mode');
   const messages = document.getElementById('messages');
@@ -907,6 +908,7 @@ async function loadAgents(){
     Object.keys(agentMap).forEach(k => { delete agentMap[k]; });
     agents.forEach((a) => { agentMap[a.id] = a; });
     renderComposerAgents();
+    renderGroupMembers();
     return agents;
   } catch(e) {
     console.error('loadAgents', e);
@@ -939,7 +941,135 @@ function _effectiveModelLabel(){
   return _agentBoundModelLabel(agent);
 }
 
+function _groupHostModelLabel(group){
+  const configuredId = String((group && group.host_model_id) || '').trim();
+  const fallbackId = defaultModelId || ((modelList[0] && modelList[0].id) || '');
+  const effectiveId = configuredId || fallbackId;
+  if (!effectiveId) return '未配置';
+  return _modelDisplayName(effectiveId) || effectiveId;
+}
+
+function _groupMemberParticipants(){
+  if (!currentGroup) return [];
+  const participants = [{
+    id: 'host',
+    name: String(currentGroup.host_name || '').trim() || '主持人',
+    avatar: _groupAvatarSrc(currentGroup),
+    fallback: DEFAULT_GROUP_AVATAR,
+    isHost: true,
+    missing: false,
+  }];
+  const seen = new Set();
+  const memberIds = Array.isArray(currentGroup.member_agent_ids)
+    ? currentGroup.member_agent_ids
+    : [];
+  memberIds.forEach(rawId => {
+    const id = String(rawId || '').trim();
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    const agent = agentMap[id];
+    if (agent) {
+      participants.push({
+        id,
+        name: String(agent.name || '').trim() || '未命名成员',
+        avatar: _agentAvatarSrc(agent),
+        fallback: DEFAULT_AGENT_AVATAR,
+        isHost: false,
+        missing: false,
+      });
+      return;
+    }
+    participants.push({
+      id,
+      name: '成员已删除',
+      avatar: DEFAULT_AGENT_AVATAR,
+      fallback: DEFAULT_AGENT_AVATAR,
+      isHost: false,
+      missing: true,
+    });
+  });
+  return participants;
+}
+
+function _setGroupMembersOpen(open, restoreFocus){
+  const toggle = document.getElementById('groupMembersToggle');
+  const panel = document.getElementById('groupMembersPanel');
+  const canOpen = !!(open && currentGroupId && currentGroup);
+  if (panel) panel.hidden = !canOpen;
+  if (toggle) toggle.setAttribute('aria-expanded', canOpen ? 'true' : 'false');
+  if (!canOpen && restoreFocus && toggle) toggle.focus();
+}
+
+function renderGroupMembers(){
+  const root = document.getElementById('groupMembers');
+  const toggle = document.getElementById('groupMembersToggle');
+  const avatarStack = document.getElementById('groupMemberAvatarStack');
+  const countEl = document.getElementById('groupMemberCount');
+  const panelCountEl = document.getElementById('groupMembersPanelCount');
+  const list = document.getElementById('groupMembersList');
+  if (!root || !toggle || !avatarStack || !countEl || !panelCountEl || !list) return;
+
+  if (!currentGroupId || !currentGroup) {
+    root.hidden = true;
+    _setGroupMembersOpen(false);
+    avatarStack.innerHTML = '';
+    list.innerHTML = '';
+    return;
+  }
+
+  const participants = _groupMemberParticipants();
+  const count = participants.length;
+  root.hidden = false;
+  countEl.textContent = String(count);
+  panelCountEl.textContent = count + ' 人';
+  toggle.setAttribute('aria-label', '查看群成员，共 ' + count + ' 人');
+  toggle.title = '查看群成员';
+
+  const visible = participants.slice(0, 3);
+  avatarStack.innerHTML = visible.map(p =>
+    '<img class="group-member-avatar" src="' + escapeHtml(p.avatar) + '" alt="" ' +
+      'onerror="this.onerror=null;this.src=\'' + p.fallback + '\'">'
+  ).join('') + (count > visible.length
+    ? '<span class="group-member-avatar group-member-overflow">+' + (count - visible.length) + '</span>'
+    : '');
+
+  list.innerHTML = participants.map(p =>
+    '<div class="group-member-row' + (p.missing ? ' is-missing' : '') + '">' +
+      '<img class="group-member-row-avatar" src="' + escapeHtml(p.avatar) + '" alt="" ' +
+        'onerror="this.onerror=null;this.src=\'' + p.fallback + '\'">' +
+      '<span class="group-member-row-name">' + escapeHtml(p.name) + '</span>' +
+      (p.isHost ? '<span class="group-member-host-badge">主持人</span>' : '') +
+    '</div>'
+  ).join('');
+}
+
+function _initGroupMembers(){
+  const toggle = document.getElementById('groupMembersToggle');
+  const panel = document.getElementById('groupMembersPanel');
+  if (!toggle || !panel) return;
+  toggle.addEventListener('click', function(e){
+    e.stopPropagation();
+    _setGroupMembersOpen(panel.hidden);
+  });
+  document.addEventListener('click', function(e){
+    if (panel.hidden) return;
+    if (toggle.contains(e.target) || panel.contains(e.target)) return;
+    _setGroupMembersOpen(false);
+  });
+  document.addEventListener('keydown', function(e){
+    if (e.key !== 'Escape' || panel.hidden) return;
+    e.preventDefault();
+    _setGroupMembersOpen(false, true);
+  });
+}
+
 function _refreshAgentModelUI(){
+  if (currentGroupId && currentGroup) {
+    const modelEl = document.getElementById('centerModelName');
+    if (modelEl) modelEl.textContent = _groupHostModelLabel(currentGroup);
+    renderGroupMembers();
+    return;
+  }
   const agent = currentAgentId ? agentMap[currentAgentId] : null;
   if (!agent) return;
 
@@ -951,6 +1081,7 @@ function _refreshAgentModelUI(){
     nameEl.textContent = agent.name;
   }
   if (modelEl) modelEl.textContent = _effectiveModelLabel();
+  renderGroupMembers();
 }
 
 async function _initGroupMode(groupId){
@@ -961,13 +1092,15 @@ async function _initGroupMode(groupId){
     currentGroup = g;
     currentGroupId = g.id;
     currentAgentId = null;
+    _setGroupMembersOpen(false);
     const header = document.getElementById('centerHeader');
     const nameEl = document.getElementById('centerAgentName');
     const modelEl = document.getElementById('centerModelName');
     if (header) header.style.display = '';
     if (nameEl) nameEl.textContent = '群聊 · ' + (g.name || '');
-    if (modelEl) modelEl.textContent = '主持人 ' + (g.host_name || '主持人');
+    if (modelEl) modelEl.textContent = _groupHostModelLabel(g);
     renderComposerAgents();
+    renderGroupMembers();
     return true;
   } catch (e) {
     console.error('initGroupMode', e);
@@ -994,6 +1127,7 @@ async function selectGroup(id){
 function _exitGroupMode(){
   currentGroupId = null;
   currentGroup = null;
+  renderGroupMembers();
   renderComposerAgents();
   _refreshAgentModelUI();
   loadSessions();
@@ -1147,6 +1281,7 @@ async function loadModels(){
   try {
     const data = await fetch('/api/settings/models').then(r => r.json());
     modelList = data.list || [];
+    defaultModelId = data.default || '';
     Object.keys(modelMap).forEach(k => { delete modelMap[k]; });
     modelList.forEach(m => { modelMap[m.id] = m; });
     _refreshAgentModelUI();
@@ -1154,6 +1289,7 @@ async function loadModels(){
   } catch(e) {
     console.error('loadModels', e);
     modelList = [];
+    defaultModelId = '';
     return [];
   }
 }
@@ -6030,6 +6166,7 @@ window.addEventListener('DOMContentLoaded', () => {
   _initShareMode();
   _initLeftSplitResize();
   _initComposerAgents();
+  _initGroupMembers();
   initChatFileTree();
   const params = new URLSearchParams(location.search);
   const sid = params.get('session');
