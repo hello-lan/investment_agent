@@ -521,7 +521,7 @@ async function _buildShareSheet(){
       });
       bubbleClone.querySelectorAll('button').forEach(function(el){ el.remove(); });
       // 图表是 SVG/canvas，克隆拿不到渲染结果，按索引换成原图的 PNG
-      await _replaceShareCharts(bubble, bubbleClone);
+      await _replaceChartsWithImages(bubble, bubbleClone);
       const imgs = Array.from(bubbleClone.querySelectorAll('img'));
       for (const img of imgs) {
         const src = img.getAttribute('src') || '';
@@ -536,8 +536,8 @@ async function _buildShareSheet(){
   return sheet;
 }
 
-// 分享导出：把气泡里的图表按索引替换成静态 PNG（ECharts 的 SVG/canvas 无法直接克隆）
-async function _replaceShareCharts(sourceBubble, cloneBubble){
+// 导出前把图表按索引替换成静态 PNG（ECharts 的 SVG/canvas 无法直接克隆）
+async function _replaceChartsWithImages(sourceBubble, cloneBubble){
   if (!sourceBubble || !cloneBubble) return;
   const srcCharts = Array.from(sourceBubble.querySelectorAll('.md-chart'));
   const cloneCharts = Array.from(cloneBubble.querySelectorAll('.md-chart'));
@@ -568,6 +568,18 @@ async function _replaceShareCharts(sourceBubble, cloneBubble){
       if (canvas) canvas.replaceWith(tip); else cloneEl.appendChild(tip);
     }
   }
+}
+
+async function _waitForImages(root){
+  if (!root) return;
+  const images = Array.from(root.querySelectorAll('img'));
+  await Promise.all(images.map(function(img){
+    if (img.complete) return Promise.resolve();
+    return new Promise(function(resolve){
+      img.addEventListener('load', resolve, { once: true });
+      img.addEventListener('error', resolve, { once: true });
+    });
+  }));
 }
 
 async function _downloadShareImage(sheet){
@@ -4796,35 +4808,56 @@ function _downloadDrawerSource(){
   document.body.removeChild(a);
 }
 
-function _downloadDrawerMarkdownPdf(){
+async function _downloadDrawerMarkdownPdf(){
   const file = _drawerCurrentFile;
-  if (!file || !window.html2pdf) {
+  const els = _drawerEls();
+  const source = els.body && els.body.querySelector('.drawer-content');
+  if (!file || !window.html2pdf || !source) {
     alert('PDF 导出组件未加载，请刷新后重试');
     return;
   }
-  const container = document.createElement('div');
-  container.style.padding = '24px';
-  container.style.fontFamily = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-  container.style.fontSize = '13px';
-  container.style.lineHeight = '1.7';
-  container.style.color = '#333';
-  container.style.maxWidth = '800px';
-  container.style.margin = '0 auto';
+  const replacements = [];
   try {
-    container.innerHTML = window.marked
-      ? marked.parse(file.content || '')
-      : '<pre>' + escapeHtml(file.content || '') + '</pre>';
-  } catch (_) {
-    container.textContent = file.content || '';
+    const charts = Array.from(source.querySelectorAll('.md-chart'));
+    for (const chartEl of charts) {
+      const canvas = chartEl.querySelector('.md-chart-canvas');
+      if (!canvas || !window.MdCharts) continue;
+      let dataUrl = '';
+      try {
+        dataUrl = await window.MdCharts.chartToDataUrl(chartEl);
+      } catch (_) {
+        dataUrl = '';
+      }
+      if (!dataUrl) continue;
+      const img = document.createElement('img');
+      img.src = dataUrl;
+      img.className = 'md-chart-export-img';
+      img.alt = (chartEl.querySelector('.md-chart-title') || {}).textContent || '图表';
+      canvas.replaceWith(img);
+      replacements.push({ img: img, canvas: canvas });
+    }
+    await _waitForImages(source);
+    await new Promise(function(resolve){
+      requestAnimationFrame(function(){ requestAnimationFrame(resolve); });
+    });
+    const pdfName = String(file.name || 'document').replace(/\.md$/i, '').replace(/\.markdown$/i, '') + '.pdf';
+    const worker = window.html2pdf().set({
+      margin: [12, 12, 12, 12],
+      filename: pdfName,
+      image: { type: 'jpeg', quality: 0.95 },
+      html2canvas: { scale: 2, logging: false, useCORS: true, backgroundColor: '#ffffff' },
+      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+      pagebreak: { mode: ['css', 'legacy'], avoid: ['.md-chart', 'pre', 'table', 'blockquote'] },
+    }).from(source).save();
+    if (worker && typeof worker.then === 'function') await worker;
+  } catch (err) {
+    console.error('drawer pdf export', err);
+    alert('PDF 导出失败，请重试');
+  } finally {
+    replacements.forEach(function(item){
+      if (item.img.isConnected) item.img.replaceWith(item.canvas);
+    });
   }
-  const pdfName = String(file.name || 'document').replace(/\.md$/i, '').replace(/\.markdown$/i, '') + '.pdf';
-  html2pdf().set({
-    margin: [15, 15, 15, 15],
-    filename: pdfName,
-    image: { type: 'jpeg', quality: 0.95 },
-    html2canvas: { scale: 2, logging: false, useCORS: true },
-    jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-  }).from(container).save();
 }
 
 function _buildDrawerDownloadToolbar(file){
@@ -5012,6 +5045,7 @@ function _onDrawerKeydown(e){
 function _drawerShowLoading(){
   const els = _drawerEls();
   _clearDrawerToolbar();
+  if (els.body && window.MdCharts) window.MdCharts.dispose(els.body);
   if (els.body) els.body.innerHTML = '<div class="loading">加载中...</div>';
 }
 
@@ -5075,15 +5109,7 @@ function _renderFilePreview(data, apiPath){
     let inner;
     if (data.ext === '.md' || data.ext === '.markdown') {
       try {
-        if (window.marked) {
-          const rawMd = marked.parse(data.content || '');
-          const cleanMd = window.DOMPurify
-            ? DOMPurify.sanitize(rawMd, { USE_PROFILES: { html: true } })
-            : rawMd;
-          inner = linkifyDataPaths(cleanMd);
-        } else {
-          inner = '<pre>' + escapeHtml(data.content || '') + '</pre>';
-        }
+        inner = renderMarkdown(data.content || '');
       } catch (_) {
         inner = '<pre>' + escapeHtml(data.content || '') + '</pre>';
       }
@@ -5099,6 +5125,7 @@ function _renderFilePreview(data, apiPath){
       inner = '<pre>' + escapeHtml(data.content || '') + '</pre>';
     }
     els.body.innerHTML = '<div class="drawer-content">' + inner + '</div>';
+    if (window.MdCharts) window.MdCharts.enhance(els.body);
     return;
   }
   _clearDrawerToolbar();

@@ -21,6 +21,8 @@ from .skills.dependency import expand_with_dependencies
 from .tools.access_policy import AccessPolicy
 from ..config import ROOT_DIR
 
+GROUP_RUNTIME_TOOLS = frozenset({"group_task_reader"})
+
 
 class AgentRunner:
     """封装 Agent 完整生命周期：创建 → 执行 → 持久化 → 清理。
@@ -398,7 +400,13 @@ class AgentRunner:
         if not config.skills:
             allowed_tools = allowed_tools - {"Skill", "run_python_script"}
 
-        engine.append_system_prompt(main_scope.main_agent_prompt_section())
+        engine.append_system_prompt(
+            main_scope.main_agent_prompt_section(
+                include_write=bool(
+                    allowed_tools & {"write_file", "run_python_script", "run_command"}
+                )
+            )
+        )
         policy = (
             AccessPolicy.for_agent(str(ROOT_DIR), all_skill_names)
             if enable_run_command else None
@@ -417,6 +425,8 @@ class AgentRunner:
 
         # 通过 registry 注册其他工具（Skill 由 attach_skills 统一注册）
         for tool_schema in registry.get_schemas_for_names(allowed_tools - {"Skill"}):
+            if tool_schema["name"] in GROUP_RUNTIME_TOOLS:
+                continue
             tool = registry.get_tool(tool_schema["name"])
             if not tool:
                 continue

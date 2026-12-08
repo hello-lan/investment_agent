@@ -34,6 +34,7 @@ from ..core.assembly.engine_registry import engine_registry
 from ..core.execution.token_meter import TokenMeter
 from ..llm.provider import ModelProvider
 from ..paths import safe_dirname
+from ..tools.group_task_reader import register_group_runtime_tools
 from ..tools.propose_plan import plan_file_path, plan_relpath
 from .capabilities import (
     ExecutionRequirements,
@@ -1963,6 +1964,14 @@ class GroupEngine:
 
         # 共享中断事件：群聊中断时成员引擎立即停止
         engine.bind_interrupt_event(self._interrupt)
+
+        register_group_runtime_tools(
+            engine=engine,
+            tool_names=getattr(config, "tools", ()),
+            storage=self.storage,
+            session_id=self.session_id,
+            current_task_id=handoff.get("group_task_id"),
+        )
 
         member_messages = self._build_member_messages(member, handoff)
         had_error = False

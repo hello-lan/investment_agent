@@ -61,6 +61,7 @@ class AgentRegistry:
             skill_names: 已启用技能名；会加入文件工具只读 targets（extensions/skills/{name}/）。
         """
         from .tools.file_scope_policy import FileScopePolicy
+        from .tools.group_task_reader import GroupTaskReaderTool
         from .tools.list_files import ListFilesTool
         from .tools.read_file import ReadFileTool
         from .tools.run_command import RunCommandTool
@@ -81,6 +82,8 @@ class AgentRegistry:
             allowed_skill_names=names,
             scope=main_scope,
         ))
+        # The real instance is injected by GroupEngine with the current session.
+        self.register_tool(GroupTaskReaderTool())
 
     # ── Skill registration ─────────────────────────────────────────────
 

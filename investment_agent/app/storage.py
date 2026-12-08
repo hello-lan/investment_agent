@@ -508,6 +508,17 @@ class SqliteStorage:
             rows = await cursor.fetchall()
         return [self._group_task_row(row) for row in rows]
 
+    async def list_session_group_tasks(self, session_id: str) -> list[dict]:
+        """List all group tasks in one conversation across user turns."""
+        async with get_db() as db:
+            cursor = await db.execute(
+                "SELECT * FROM group_tasks WHERE session_id = ? "
+                "ORDER BY created_at, rowid",
+                (session_id,),
+            )
+            rows = await cursor.fetchall()
+        return [self._group_task_row(row) for row in rows]
+
     async def find_duplicate_group_task(
         self,
         run_task_id: str,
