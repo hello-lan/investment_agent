@@ -170,7 +170,7 @@ function agentTypeBadge(type) {
 
 var EVT_CATEGORY = {
   tool_call: 'tool', tool_result: 'tool',
-  text_delta: 'engine', slow_think: 'engine', done: 'engine',
+  text_delta: 'engine', reasoning: 'engine', slow_think: 'engine', done: 'engine',
   error: 'engine', interrupted: 'engine',
   llm_request: 'llm', llm_response: 'llm',
   context_budget: 'system', cache_metrics: 'system',

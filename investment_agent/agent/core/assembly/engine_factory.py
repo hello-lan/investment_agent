@@ -41,6 +41,8 @@ class EngineRecipe:
     provider: "ModelProvider | None" = None
     temperature: float | None = None
     max_single_turn_output_tokens: int | None = None
+    think_mode: bool | None = None
+    reasoning_effort: str | None = None
     runtime_compressor: "RuntimeCompressor | None" = None
     subagent_depth: int = 0
 
@@ -65,6 +67,8 @@ class AgentFactory:
             provider=recipe.provider,
             temperature=recipe.temperature,
             max_single_turn_output_tokens=recipe.max_single_turn_output_tokens,
+            think_mode=recipe.think_mode,
+            reasoning_effort=recipe.reasoning_effort,
             runtime_compressor=recipe.runtime_compressor,
             subagent_depth=recipe.subagent_depth,
         )

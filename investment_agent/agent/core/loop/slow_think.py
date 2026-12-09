@@ -139,6 +139,11 @@ class SlowThinkStrategy:
                 "messages": provider.convert_messages(slim_messages),
                 "system": minimal_system,
             }
+            # 慢思考是引擎元反思：仅当模型支持 Think Mode 时显式关闭，避免额外推理成本
+            if getattr(provider, "supports_thinking", False) or (
+                getattr(provider, "thinking_enabled", None) is not None
+            ):
+                think_kwargs["thinking"] = False
             if temperature is not None:
                 think_kwargs["temperature"] = temperature
             if max_single_turn_output_tokens is not None:

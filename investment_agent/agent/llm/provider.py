@@ -61,6 +61,11 @@ class ModelProvider(ABC):
     # 是否支持显式 cache_control: { type: "ephemeral" } 标记
     supports_cache_control: bool = False
 
+    # Think Mode（DeepSeek 等 OpenAI 兼容模型）
+    supports_thinking: bool = False
+    thinking_enabled: bool | None = None  # None=不发送；True/False=显式开关
+    reasoning_effort: str | None = None
+
     def convert_messages(self, messages: list[dict]) -> list[dict]:
         """格式转换：Anthropic 原生格式无需转换，OpenAI 需要转换。
 
@@ -80,6 +85,8 @@ class ModelProvider(ABC):
         max_tokens: int = 4096,
         temperature: float = 0.7,
         tool_choice: str | None = None,
+        thinking: bool | None = None,
+        reasoning_effort: str | None = None,
     ) -> LLMResponse: ...
 
 
@@ -99,9 +106,10 @@ class ClaudeProvider(ModelProvider):
 
     async def chat(
         self, messages, system="", tools=None, max_tokens=4096,
-        temperature=0.7, tool_choice=None,
+        temperature=0.7, tool_choice=None, thinking=None, reasoning_effort=None,
     ) -> LLMResponse:
         # Anthropic ephemeral 缓存标记：确保 system 和 tools 被正确标记
+        # thinking / reasoning_effort：本期 Claude extended thinking 不做，参数忽略
         system = self._ensure_cache_markers(system)
         if tools:
             tools = self._ensure_tools_cache(tools)
@@ -199,7 +207,7 @@ class OpenAICompatProvider(ModelProvider):
 
     async def chat(
         self, messages, system="", tools=None, max_tokens=4096,
-        temperature=0.7, tool_choice=None,
+        temperature=0.7, tool_choice=None, thinking=None, reasoning_effort=None,
     ) -> LLMResponse:
         all_messages = []
         if system:
@@ -232,6 +240,23 @@ class OpenAICompatProvider(ModelProvider):
             kwargs["tools"] = converted_tools
             if tool_choice:
                 kwargs["tool_choice"] = tool_choice
+
+        # Think Mode：请求级 thinking 优先于实例默认；None 表示不发送该参数
+        think_flag = thinking if thinking is not None else self.thinking_enabled
+        if think_flag is not None:
+            extra_body = dict(kwargs.get("extra_body") or {})
+            extra_body["thinking"] = {
+                "type": "enabled" if think_flag else "disabled",
+            }
+            kwargs["extra_body"] = extra_body
+            if think_flag:
+                effort = (
+                    (reasoning_effort or "").strip()
+                    or (self.reasoning_effort or "").strip()
+                    or None
+                )
+                if effort:
+                    kwargs["reasoning_effort"] = effort
 
         try:
             resp = await self.client.chat.completions.create(**kwargs)

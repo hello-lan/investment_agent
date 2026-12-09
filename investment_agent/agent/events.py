@@ -62,6 +62,10 @@ def _detail_slow_think(event: dict) -> dict:
     return {"message": event.get("message") or event.get("content")}
 
 
+def _detail_reasoning(event: dict) -> dict:
+    return {"content": event.get("content"), "step": event.get("step")}
+
+
 def _detail_step_start(event: dict) -> dict:
     return {"step": event.get("step")}
 
@@ -184,6 +188,7 @@ _DETAIL_BUILDERS: dict[str, Callable[[dict], dict]] = {
     "done": _detail_done,
     "error": _detail_error,
     "slow_think": _detail_slow_think,
+    "reasoning": _detail_reasoning,
     "step_start": _detail_step_start,
     "context_trim": _detail_context_trim,
     "budget_status": _detail_budget_status,

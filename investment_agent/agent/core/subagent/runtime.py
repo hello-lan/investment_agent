@@ -329,6 +329,8 @@ def _create_child_engine(parent, request: DefinedSubagentRequest, subagent_id: s
         provider=definition.get("_provider") or parent.provider,
         temperature=parent.temperature,
         max_single_turn_output_tokens=resolved.max_single_turn_output_tokens,
+        think_mode=getattr(parent, "think_mode", None),
+        reasoning_effort=getattr(parent, "reasoning_effort", None),
         runtime_compressor=child_compressor,
         subagent_depth=parent.subagent_depth + 1,
         allowed_skills=all_skill_names,

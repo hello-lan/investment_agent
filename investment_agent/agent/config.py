@@ -54,6 +54,9 @@ class AgentRunConfig:
     # ── LLM 参数 ──
     temperature: float | None = None
     max_single_turn_output_tokens: int | None = None  # 单轮 LLM 回复的最大输出 token；传给 API 的 max_tokens
+    supports_thinking: bool = False  # 当前模型是否支持 Think Mode
+    think_mode: bool | None = None  # True/False 显式开关；None=不发送 thinking 参数
+    reasoning_effort: str | None = None  # low/high/max；仅 think 开启时使用
 
     # ── 引擎参数 ──
     max_steps: int = 60

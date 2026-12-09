@@ -74,6 +74,7 @@ class EventType(StrEnum):
 
     # 文本
     TEXT_DELTA = "text_delta"
+    REASONING = "reasoning"  # 模型 Think Mode 的思考过程（reasoning_content）
 
     # LLM
     LLM_REQUEST = "llm_request"

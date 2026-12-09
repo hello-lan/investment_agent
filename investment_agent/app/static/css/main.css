@@ -101,6 +101,7 @@ body { font-family: var(--ff-body); background: var(--c-bg); height: 100vh; disp
   .btn-new-session,
   .files-view-btn,
   .files-focus-btn,
+  .composer-chip,
   .collab-mode-trigger,
   .context-mode-btn,
   .share-cancel,
@@ -780,6 +781,48 @@ body.tree-path-dragging .file-drawer-overlay {
   align-items: flex-end;
   gap: 6px;
 }
+.composer-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex-shrink: 0;
+  align-self: flex-end;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--c-text-3);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  font-family: inherit;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  border-radius: var(--r-full);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--ease), color var(--ease);
+}
+.composer-chip:hover {
+  background: var(--c-primary-light);
+  color: var(--c-text-1);
+}
+.composer-chip.is-on {
+  color: var(--c-accent-text);
+  background: var(--c-accent-light);
+}
+.composer-chip.is-on:hover {
+  color: var(--c-primary);
+  background: var(--c-accent-light);
+}
+.composer-think-btn.is-on {
+  color: #2f3654;
+  background: #c9cede;
+}
+.composer-think-btn.is-on:hover {
+  color: #252a40;
+  background: #bec4d6;
+}
 .collab-mode {
   position: relative;
   display: inline-flex;
@@ -787,37 +830,19 @@ body.tree-path-dragging .file-drawer-overlay {
   flex-shrink: 0;
   align-self: flex-end;
 }
-.collab-mode-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 32px;
-  padding: 0 6px;
-  border: 0;
-  background: transparent;
-  color: var(--c-text-3);
-  font-size: var(--fs-sm);
-  font-family: inherit;
-  line-height: 1;
-  border-radius: var(--r-full);
-  cursor: pointer;
-}
-.collab-mode-trigger:hover {
-  background: var(--c-primary-light);
-  color: var(--c-text-1);
-}
 .collab-mode-trigger:disabled {
   cursor: not-allowed;
   opacity: 0.55;
 }
 .collab-mode-chevron {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   display: block;
+  opacity: 0.7;
 }
 .collab-mode-menu {
   position: absolute;
-  right: 0;
+  left: 0;
   bottom: calc(100% + 8px);
   min-width: 168px;
   padding: 4px;
@@ -826,6 +851,9 @@ body.tree-path-dragging .file-drawer-overlay {
   border-radius: var(--r-lg);
   box-shadow: 0 8px 24px rgba(26, 26, 46, 0.12);
   z-index: 30;
+}
+.composer-think-btn[hidden] {
+  display: none !important;
 }
 .collab-mode-menu[hidden] { display: none !important; }
 .collab-mode-option {
@@ -858,7 +886,7 @@ body.tree-path-dragging .file-drawer-overlay {
   background: var(--c-primary-light);
 }
 .context-mode-btn {
-  margin: 0 8px 0 auto;
+  margin: 0;
   flex-shrink: 0;
   border: 0;
   background: transparent;
@@ -871,9 +899,63 @@ body.tree-path-dragging .file-drawer-overlay {
   cursor: pointer;
   white-space: nowrap;
 }
+#contextModeLabel {
+  margin: 0 8px 0 auto;
+}
 .context-mode-btn:hover {
   background: var(--c-primary-light);
   color: var(--c-text-1);
+}
+.context-mode-btn.is-on {
+  color: var(--c-primary, #1a73e8);
+}
+.model-reasoning {
+  margin: 0 0 10px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-bg, #f7f8fa);
+  overflow: hidden;
+}
+.model-reasoning-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--c-text-2);
+  cursor: pointer;
+  text-align: left;
+}
+.model-reasoning-toggle:hover {
+  color: var(--c-text-1);
+  background: rgba(0, 0, 0, 0.03);
+}
+.model-reasoning-chevron {
+  display: inline-block;
+  width: 0.7em;
+  transition: transform 0.15s ease;
+}
+.model-reasoning.is-open .model-reasoning-chevron {
+  transform: rotate(90deg);
+}
+.model-reasoning-body {
+  display: none;
+  margin: 0;
+  padding: 0 12px 10px;
+  max-height: 280px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+  color: var(--c-text-2);
+}
+.model-reasoning.is-open .model-reasoning-body {
+  display: block;
 }
 .plan-card {
   margin-top: 12px;

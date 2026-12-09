@@ -25,6 +25,8 @@ def create_loop_engine(
     provider: ModelProvider | None = None,
     temperature: float | None = None,
     max_single_turn_output_tokens: int | None = None,
+    think_mode: bool | None = None,
+    reasoning_effort: str | None = None,
     runtime_compressor: RuntimeCompressor | None = None,
     subagent_depth: int = 0,
 ) -> BaseLoopEngine:
@@ -46,6 +48,8 @@ def create_loop_engine(
         provider=provider,
         temperature=temperature,
         max_single_turn_output_tokens=max_single_turn_output_tokens,
+        think_mode=think_mode,
+        reasoning_effort=reasoning_effort,
         runtime_compressor=runtime_compressor,
         subagent_depth=subagent_depth,
     )

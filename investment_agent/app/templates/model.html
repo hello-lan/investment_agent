@@ -41,7 +41,7 @@
     <div class="form-section">连接配置</div>
     <div class="form-row">
       <label>Provider 类型 <span class="required">*</span></label>
-      <select id="mType" onchange="toggleBaseUrl(); toggleCacheTip(); togglePricingFields()">
+      <select id="mType" onchange="toggleBaseUrl(); toggleCacheTip(); togglePricingFields(); onProviderTypeChange()">
         <option value="anthropic">Anthropic Claude（原生 SDK + Prompt Caching）</option>
         <option value="deepseek">DeepSeek（OpenAI 兼容 + 自动缓存）</option>
         <option value="qwen">Qwen / 通义千问（DashScope + 自动缓存）</option>
@@ -69,6 +69,28 @@
         启用 Prompt 缓存优化
       </label>
       <div class="hint" id="cacheDetailTip">发送 cache_control 标记优化命中率：节省约 90% 输入 token 费用（Claude / DeepSeek 均适用，不支持该特性的模型服务会自动忽略）</div>
+    </div>
+
+    <div class="form-row" id="thinkingRow">
+      <label>
+        <input type="checkbox" id="mSupportsThinking" style="width: auto; margin-right: 6px;"
+          onchange="toggleThinkingDefaults()">
+        支持 Think Mode
+      </label>
+      <div class="hint">开启后聊天页可切换思考模式；DeepSeek 等模型通过 thinking / reasoning_effort 控制</div>
+      <div id="thinkingDefaults" style="margin-top: 10px; display: none;">
+        <label style="display:flex;align-items:center;margin-bottom:8px;">
+          <input type="checkbox" id="mEnableThinking" checked style="width: auto; margin-right: 6px;">
+          默认开启思考
+        </label>
+        <label>推理强度 reasoning_effort <span class="optional">（可选）</span></label>
+        <select id="mReasoningEffort">
+          <option value="">不传（服务商默认）</option>
+          <option value="low">low</option>
+          <option value="high">high</option>
+          <option value="max">max</option>
+        </select>
+      </div>
     </div>
 
     <div class="form-section">可选</div>
@@ -176,5 +198,5 @@ document.addEventListener('DOMContentLoaded', function() {
     togglePricingFields();
 });
 </script>
-<script src="/static/js/model.js?v=4"></script>
+<script src="/static/js/model.js?v=5"></script>
 {% endblock %}

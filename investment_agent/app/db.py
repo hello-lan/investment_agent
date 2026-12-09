@@ -819,6 +819,9 @@ async def init_db() -> None:
             ("models", "cache_read_price", "REAL"),
             ("models", "cache_creation_price", "REAL"),
             ("models", "is_utility", "INTEGER DEFAULT 0"),
+            ("models", "supports_thinking", "INTEGER DEFAULT 0"),
+            ("models", "enable_thinking", "INTEGER DEFAULT 1"),
+            ("models", "reasoning_effort", "TEXT"),
             ("subagents", "runtime_config", "TEXT"),
             ("subagents", "meta", "INTEGER DEFAULT 0"),
         ]

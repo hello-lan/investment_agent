@@ -1,4 +1,4 @@
-let currentSessionId=null,currentTaskId=null,currentEventSource=null,totalInputTokens=0,totalOutputTokens=0,currentAgentId=null,currentModelId=null,currentContextMode='chat',currentCollaborationMode='agent',currentFile=null,currentStreamState=null;
+let currentSessionId=null,currentTaskId=null,currentEventSource=null,totalInputTokens=0,totalOutputTokens=0,currentAgentId=null,currentModelId=null,currentContextMode='chat',currentCollaborationMode='agent',currentThinkMode=false,currentFile=null,currentStreamState=null;
 let currentGroupId=null,currentGroup=null;
 let groupMap={};
 let _shareMode=false,_shareExporting=false;
@@ -250,7 +250,7 @@ function _messageCopyText(msg){
   const body = msg.querySelector('.bubble-content') || msg.querySelector('.msg-bubble');
   if (!body) return '';
   const clone = body.cloneNode(true);
-  clone.querySelectorAll('.think-process, .thinking-inline').forEach(el => el.remove());
+  clone.querySelectorAll('.think-process, .thinking-inline, .model-reasoning').forEach(el => el.remove());
   return (clone.innerText || '').replace(/\u00a0/g, ' ').trim();
 }
 
@@ -547,7 +547,7 @@ async function _buildShareSheet(){
         span.textContent = text ? text.textContent : (chip.textContent || '');
         chip.replaceWith(span);
       });
-      bubbleClone.querySelectorAll('.think-process, .thinking-inline, .retry-area, .msg-actions').forEach(function(el){
+      bubbleClone.querySelectorAll('.think-process, .thinking-inline, .model-reasoning, .retry-area, .msg-actions').forEach(function(el){
         el.remove();
       });
       bubbleClone.querySelectorAll('button').forEach(function(el){ el.remove(); });
@@ -875,6 +875,7 @@ function _createStreamState(replyBlock){
   return {
     replyBlock: replyBlock || null,
     aText: '',
+    reasoningText: '',
     pendingTool: null,
     thinkSteps: [],
     thinkStepSeq: 0,
@@ -969,6 +970,65 @@ function _modelDisplayName(modelId){
   if (!modelId) return '';
   const m = modelMap[modelId];
   return m ? (m.name || m.model || modelId) : modelId;
+}
+
+function _effectiveModelEntry(){
+  if (currentModelId && modelMap[currentModelId]) return modelMap[currentModelId];
+  if (currentGroupId && currentGroup) {
+    const hostId = String(currentGroup.host_model_id || '').trim()
+      || defaultModelId
+      || ((modelList[0] && modelList[0].id) || '');
+    return hostId ? modelMap[hostId] : null;
+  }
+  const agent = currentAgentId ? agentMap[currentAgentId] : null;
+  const boundId = agent && String(agent.model_id || '').trim();
+  if (boundId && modelMap[boundId]) return modelMap[boundId];
+  if (defaultModelId && modelMap[defaultModelId]) return modelMap[defaultModelId];
+  return modelList[0] || null;
+}
+
+let _thinkModeModelKey = null;
+
+function _effectiveModelKey(){
+  const model = _effectiveModelEntry();
+  return model ? String(model.id || '') : '';
+}
+
+function _syncThinkModeUI(forceReset){
+  const btn = document.getElementById('thinkModeLabel');
+  if (!btn) return;
+  const model = _effectiveModelEntry();
+  const supports = !!(model && model.supports_thinking);
+  const modelKey = _effectiveModelKey();
+  if (!supports || currentGroupId) {
+    btn.hidden = true;
+    _thinkModeModelKey = modelKey;
+    return;
+  }
+  if (forceReset || modelKey !== _thinkModeModelKey) {
+    currentThinkMode = model.enable_thinking !== false && model.enable_thinking !== 0;
+    _thinkModeModelKey = modelKey;
+  }
+  btn.hidden = false;
+  btn.textContent = '思考';
+  btn.classList.toggle('is-on', !!currentThinkMode);
+  btn.setAttribute('aria-pressed', currentThinkMode ? 'true' : 'false');
+  btn.title = currentThinkMode
+    ? '深度思考已开启（点击关闭）· 模型内部推理，与左侧规划无关'
+    : '深度思考已关闭（点击开启）· 模型内部推理，与左侧规划无关';
+}
+
+function toggleThinkMode(){
+  const model = _effectiveModelEntry();
+  if (!model || !model.supports_thinking || currentGroupId) return;
+  currentThinkMode = !currentThinkMode;
+  _syncThinkModeUI(false);
+}
+
+function _appendThinkMode(payload){
+  const model = _effectiveModelEntry();
+  if (!model || !model.supports_thinking || currentGroupId) return;
+  payload.think_mode = !!currentThinkMode;
 }
 
 function _agentBoundModelLabel(agent){
@@ -1111,6 +1171,7 @@ function _refreshAgentModelUI(){
     const modelEl = document.getElementById('centerModelName');
     if (modelEl) modelEl.textContent = _groupHostModelLabel(currentGroup);
     renderGroupMembers();
+    _syncThinkModeUI(false);
     return;
   }
   const agent = currentAgentId ? agentMap[currentAgentId] : null;
@@ -1125,6 +1186,7 @@ function _refreshAgentModelUI(){
   }
   if (modelEl) modelEl.textContent = _effectiveModelLabel();
   renderGroupMembers();
+  _syncThinkModeUI(false);
 }
 
 async function _initGroupMode(groupId){
@@ -1897,6 +1959,13 @@ function _createReplyBlock(identity, taskId){
     '<div class="msg assistant' + (isMember ? ' member' : '') + '"' + colorStyle + '>' +
     meta +
     '<div class="msg-bubble">' +
+      '<div class="model-reasoning" style="display:none">' +
+        '<button type="button" class="model-reasoning-toggle" onclick="toggleModelReasoning(this)">' +
+          '<span class="model-reasoning-chevron">▶</span>' +
+          '<span class="model-reasoning-label">思考过程</span>' +
+        '</button>' +
+        '<pre class="model-reasoning-body"></pre>' +
+      '</div>' +
       '<div class="bubble-content">' +
         '<div class="thinking-inline"><span></span><span></span><span></span></div>' +
       '</div>' +
@@ -1920,6 +1989,9 @@ function _createReplyBlock(identity, taskId){
   return {
     container,
     bodyEl: container.querySelector('.bubble-content'),
+    reasoningEl: container.querySelector('.model-reasoning'),
+    reasoningBodyEl: container.querySelector('.model-reasoning-body'),
+    reasoningLabelEl: container.querySelector('.model-reasoning-label'),
     thinkEl: container.querySelector('.think-process'),
     headerEl: container.querySelector('.think-header'),
     headerTextEl: container.querySelector('.think-header-text'),
@@ -1927,6 +1999,26 @@ function _createReplyBlock(identity, taskId){
     summaryEl: container.querySelector('.think-summary'),
     retryEl: container.querySelector('.retry-area'),
   };
+}
+
+function toggleModelReasoning(btn){
+  const box = btn && btn.closest ? btn.closest('.model-reasoning') : null;
+  if (!box) return;
+  box.classList.toggle('is-open');
+}
+
+function _appendModelReasoning(block, s, content){
+  if (!block || !block.reasoningEl || !content) return;
+  const text = String(content);
+  s.reasoningText = (s.reasoningText || '')
+    + (s.reasoningText ? '\n\n---\n\n' : '')
+    + text;
+  block.reasoningEl.style.display = '';
+  if (block.reasoningBodyEl) block.reasoningBodyEl.textContent = s.reasoningText;
+  if (block.reasoningLabelEl) {
+    const n = s.reasoningText.length;
+    block.reasoningLabelEl.textContent = '思考过程（' + n + ' 字）';
+  }
 }
 
 /* ---- Live Step Ledger ---- */
@@ -2372,10 +2464,16 @@ function _syncCollaborationMode(mode){
 
 function updateCollabModeUI(){
   const running = _isRunning();
+  const isPlan = currentCollaborationMode === 'plan';
   const label = document.getElementById('collabModeLabel');
-  if (label) label.textContent = currentCollaborationMode === 'plan' ? '先规划' : '直接执行';
+  if (label) label.textContent = isPlan ? '规划' : '执行';
   const trigger = document.getElementById('collabModeTrigger');
-  if (trigger) trigger.disabled = running;
+  if (trigger) {
+    trigger.disabled = running;
+    trigger.classList.toggle('is-on', isPlan);
+    trigger.setAttribute('aria-label', isPlan ? '协作模式：规划' : '协作模式：执行');
+    trigger.title = (isPlan ? '规划模式：先出计划再确认' : '执行模式：直接调用工具') + ' · Shift+Tab 切换';
+  }
   document.querySelectorAll('#collabMode .collab-mode-option').forEach(btn => {
     const active = btn.dataset.mode === currentCollaborationMode;
     btn.classList.toggle('active', active);
@@ -2408,13 +2506,22 @@ document.addEventListener('click', (event) => {
   if (root && !root.contains(event.target)) closeCollabMenu();
 });
 
+function toggleCollaborationMode(){
+  if (_isRunning()) return false;
+  return setCollaborationMode(currentCollaborationMode === 'plan' ? 'agent' : 'plan');
+}
+
+function _isCollabShortcut(e){
+  return !!e.shiftKey && (e.key === 'Tab' || e.code === 'Tab' || e.keyCode === 9);
+}
+
 async function setCollaborationMode(mode){
   closeCollabMenu();
-  if (mode !== 'agent' && mode !== 'plan') return;
-  if (_isRunning() || mode === currentCollaborationMode) return;
+  if (mode !== 'agent' && mode !== 'plan') return false;
+  if (_isRunning() || mode === currentCollaborationMode) return false;
   currentCollaborationMode = mode;
   updateCollabModeUI();
-  if (!currentSessionId) return;
+  if (!currentSessionId) return true;
   try {
     await fetch('/api/sessions/' + encodeURIComponent(currentSessionId) + '/collaboration-mode', {
       method: 'PATCH',
@@ -2424,6 +2531,7 @@ async function setCollaborationMode(mode){
   } catch (e) {
     console.error('setCollaborationMode', e);
   }
+  return true;
 }
 
 function setRunning(r){
@@ -2583,7 +2691,19 @@ function _handleStreamEvent(ev, state){
     return;
   }
 
-  if (ev.type === 'text_delta'){
+  if (ev.type === 'reasoning'){
+    const b = _ensureBlock(s, setState);
+    const spin = b.bodyEl.querySelector('.thinking-inline');
+    if (spin) spin.remove();
+    if (b.retryEl) b.retryEl.style.display = 'none';
+    _appendModelReasoning(b, s, ev.content || '');
+    if (userScrolledUp) {
+      hasNewContentSinceScroll = true;
+      _updateScrollButton();
+    } else {
+      scrollToBottom();
+    }
+  } else if (ev.type === 'text_delta'){
     const b = _ensureBlock(s, setState);
     const spin = b.bodyEl.querySelector('.thinking-inline');
     if (spin) spin.remove();
@@ -3167,6 +3287,7 @@ async function retryTask(){
   try {
     const retryBody = {session_id: currentSessionId};
     if (currentModelId) retryBody.model_id = currentModelId;
+    _appendThinkMode(retryBody);
     const res = await fetch('/api/chat/retry', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -3306,6 +3427,7 @@ async function confirmEditUserMsg(msgNode){
   try {
     const body = {session_id: currentSessionId, message_id: messageId, message: text};
     if (currentModelId) body.model_id = currentModelId;
+    _appendThinkMode(body);
     const res = await fetch('/api/chat/edit', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -3736,7 +3858,7 @@ function confirmModelPicker(){
   hideSlashMenu();
   if (!item) return;
   currentModelId = item.id; // null = 默认
-  _refreshAgentModelUI();
+  _refreshAgentModelUI(); // 含按新模型重置 Think Mode 默认值
 }
 
 function executeSlashCommand(cmd){
@@ -4404,6 +4526,13 @@ async function sendMessage(){
     fd.append('collaboration_mode', currentCollaborationMode);
     fd.append('message', text);
     if (mentionIds.length) fd.append('mention_agent_ids', JSON.stringify(mentionIds));
+    if (!currentGroupId) {
+      const thinkPayload = {};
+      _appendThinkMode(thinkPayload);
+      if (Object.prototype.hasOwnProperty.call(thinkPayload, 'think_mode')) {
+        fd.append('think_mode', thinkPayload.think_mode ? 'true' : 'false');
+      }
+    }
     fd.append('file', currentFile);
     const res = await fetch('/api/chat',{ method:'POST', body:fd });
     data = await res.json();
@@ -4413,6 +4542,7 @@ async function sendMessage(){
     else payload.agent_id = currentAgentId;
     if (currentModelId) payload.model_id = currentModelId;
     if (mentionIds.length) payload.mention_agent_ids = mentionIds;
+    _appendThinkMode(payload);
     const res = await fetch('/api/chat',{
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify(payload),
@@ -4459,9 +4589,11 @@ async function sendMessage(){
 }
 
 function handleKey(e){
-  if (e.key === 'Tab' && e.shiftKey && !_atOpen && !_slashOpen) {
+  // Shift+Tab：在输入框切换 执行/规划（@ 与 / 菜单打开时让出给菜单）
+  if (_isCollabShortcut(e) && !_atOpen && !_slashOpen) {
     e.preventDefault();
-    setCollaborationMode(currentCollaborationMode === 'plan' ? 'agent' : 'plan');
+    e.stopPropagation();
+    toggleCollaborationMode();
     return;
   }
   if (_atOpen){
@@ -6249,6 +6381,19 @@ function _initLeftSplitResize(){
 
 /* ====== 页面初始化 ====== */
 
+function _initComposerShortcuts(){
+  const composer = document.querySelector('.composer');
+  if (!composer || composer.dataset.collabShortcutBound) return;
+  composer.dataset.collabShortcutBound = '1';
+  composer.addEventListener('keydown', function(e){
+    if (e.target && e.target.id === 'inputBox') return; // textarea 走 handleKey
+    if (!_isCollabShortcut(e) || _atOpen || _slashOpen) return;
+    e.preventDefault();
+    e.stopPropagation();
+    toggleCollaborationMode();
+  });
+}
+
 window.addEventListener('DOMContentLoaded', () => {
   _renderWelcome();
   _initScrollListener();
@@ -6258,6 +6403,7 @@ window.addEventListener('DOMContentLoaded', () => {
   _initShareMode();
   _initLeftSplitResize();
   _initComposerAgents();
+  _initComposerShortcuts();
   _initGroupMembers();
   initChatFileTree();
   const params = new URLSearchParams(location.search);

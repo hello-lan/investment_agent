@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 # 渲染事件类型：这些事件需要缓冲用于重连回放（委派层事件另由 depth 判定）
 _RENDER_EVENTS = frozenset({
-    EventType.TEXT_DELTA, EventType.TOOL_CALL, EventType.TOOL_RESULT,
+    EventType.TEXT_DELTA, EventType.REASONING, EventType.TOOL_CALL, EventType.TOOL_RESULT,
     EventType.SLOW_THINK, EventType.PLAN_READY, EventType.PLAN_PROGRESS, EventType.DONE,
     EventType.ERROR, EventType.INTERRUPTED,
     # 群聊（多 Agent）

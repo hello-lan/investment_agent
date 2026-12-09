@@ -380,6 +380,8 @@ class AgentRunner:
             provider=config.provider,
             temperature=config.temperature,
             max_single_turn_output_tokens=config.max_single_turn_output_tokens,
+            think_mode=config.think_mode,
+            reasoning_effort=config.reasoning_effort,
             runtime_compressor=runtime_compressor,
             allowed_skills=all_skill_names,
             mounted_subagents=mounted,

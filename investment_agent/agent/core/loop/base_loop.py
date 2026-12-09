@@ -73,6 +73,8 @@ class BaseLoopEngine:
         provider: ModelProvider | None = None,
         temperature: float | None = None,
         max_single_turn_output_tokens: int | None = None,
+        think_mode: bool | None = None,
+        reasoning_effort: str | None = None,
         runtime_compressor: RuntimeCompressor | None = None,
         subagent_depth: int = 0,
     ):
@@ -91,6 +93,8 @@ class BaseLoopEngine:
 
         self.temperature = temperature
         self.max_single_turn_output_tokens = max_single_turn_output_tokens
+        self.think_mode = think_mode
+        self.reasoning_effort = reasoning_effort
 
         # 引擎参数：全部来自 config
         self.max_steps = config.max_steps
@@ -557,6 +561,10 @@ class BaseLoopEngine:
             chat_kwargs["temperature"] = self.temperature
         if self.max_single_turn_output_tokens is not None:
             chat_kwargs["max_tokens"] = self.max_single_turn_output_tokens
+        if self.think_mode is not None:
+            chat_kwargs["thinking"] = self.think_mode
+            if self.think_mode and self.reasoning_effort:
+                chat_kwargs["reasoning_effort"] = self.reasoning_effort
         try:
             response: LLMResponse = await self.provider.chat(**chat_kwargs)
         except Exception as e:
@@ -581,6 +589,13 @@ class BaseLoopEngine:
                 for tc in (response.tool_calls or [])
             ],
         }
+
+        if response.reasoning_content:
+            yield {
+                "type": EventType.REASONING,
+                "step": step,
+                "content": response.reasoning_content,
+            }
 
         if response.content:
             yield {
@@ -617,7 +632,7 @@ class BaseLoopEngine:
         if response.reasoning_content:
             assistant_content.append({
                 "type": "reasoning",
-                "content": self._truncate_reasoning(response.reasoning_content),
+                "content": self._store_reasoning(response.reasoning_content),
             })
         if response.extra_blocks:
             assistant_content.extend(response.extra_blocks)
@@ -637,7 +652,7 @@ class BaseLoopEngine:
             if response.reasoning_content:
                 blocks.append({
                     "type": "reasoning",
-                    "content": self._truncate_reasoning(response.reasoning_content),
+                    "content": self._store_reasoning(response.reasoning_content),
                 })
             blocks.extend(response.extra_blocks)
             if response.content:
@@ -672,6 +687,16 @@ class BaseLoopEngine:
         result = prompt + " " + PROGRESS_EVAL
         self._cached_role_system = result
         return result
+
+    def _store_reasoning(self, content: str) -> str:
+        """写入对话历史的推理内容。
+
+        Think Mode 开启时保留全文（DeepSeek 带 tools 时要求回传完整 reasoning_content）；
+        否则按 REASONING_MAX_CHARS 截断以节省上下文。
+        """
+        if self.think_mode:
+            return content
+        return self._truncate_reasoning(content)
 
     def _truncate_reasoning(self, content: str, max_chars: int | None = None) -> str:
         """截断推理内容：短于 max_chars 完整保留，否则保留首尾各一半。"""

@@ -99,11 +99,13 @@ class ChatRequest(BaseModel):
     context_mode: str | None = None
     collaboration_mode: str | None = None
     mention_agent_ids: list[str] = Field(default_factory=list)
+    think_mode: bool | None = None
 
 
 class RetryRequest(BaseModel):
     session_id: str
     model_id: str | None = None
+    think_mode: bool | None = None
 
 
 class EditRequest(BaseModel):
@@ -111,6 +113,29 @@ class EditRequest(BaseModel):
     message_id: str
     message: str
     model_id: str | None = None
+    think_mode: bool | None = None
+
+
+def _parse_think_mode(value) -> bool | None:
+    """解析 think_mode：缺失返回 None；兼容 bool / 字符串。"""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
+def _apply_think_mode_override(config, think_mode: bool | None) -> None:
+    """仅当模型支持 Think Mode 时允许请求覆盖默认开关。"""
+    if think_mode is None:
+        return
+    if getattr(config, "supports_thinking", False):
+        config.think_mode = bool(think_mode)
 
 
 # ── 请求解析（HTTP 层专属）────────────────────────────────────────────
@@ -121,12 +146,13 @@ async def _parse_request_payload(
 ) -> tuple[
     str | None, str, str | None, str | None,
     str | None, str | None, str | None, str | None,
-    list[str],
+    list[str], bool | None,
 ]:
     """解析请求体：支持 JSON 和 multipart/form-data（带文件上传）。
 
     返回: session_id, message, agent_id, uploaded_path, model_id,
-          context_mode, collaboration_mode, group_id, mention_agent_ids
+          context_mode, collaboration_mode, group_id, mention_agent_ids,
+          think_mode
     uploaded_path 为相对项目根的路径（正斜杠），如 data/uploads/xxx.pdf。
     """
     content_type = request.headers.get("content-type", "")
@@ -141,6 +167,7 @@ async def _parse_request_payload(
             _normalize_collaboration_mode(body.collaboration_mode),
             group_id,
             _normalize_mention_ids(body.mention_agent_ids),
+            body.think_mode,
         )
 
     if "multipart/form-data" in content_type:
@@ -153,6 +180,7 @@ async def _parse_request_payload(
         collaboration_mode = _normalize_collaboration_mode(str(form.get("collaboration_mode") or ""))
         group_id = (form.get("group_id") or "").strip() or None
         mention_agent_ids = _parse_mention_form_value(form.get("mention_agent_ids"))
+        think_mode = _parse_think_mode(form.get("think_mode"))
         upload = form.get("file")
 
         filename_attr = getattr(upload, "filename", None)
@@ -160,6 +188,7 @@ async def _parse_request_payload(
             return (
                 session_id, message, agent_id, None, model_id,
                 context_mode, collaboration_mode, group_id, mention_agent_ids,
+                think_mode,
             )
 
         filename = normalize_name(str(filename_attr))
@@ -180,6 +209,7 @@ async def _parse_request_payload(
         return (
             session_id, message, agent_id, uploaded_path, model_id,
             context_mode, collaboration_mode, group_id, mention_agent_ids,
+            think_mode,
         )
 
     raise HTTPException(status_code=415, detail="仅支持 application/json 或 multipart/form-data")
@@ -335,6 +365,7 @@ async def start_chat(request: Request):
     (
         session_id, message, agent_id, uploaded_path, model_id,
         context_mode, collaboration_mode, group_id, mention_agent_ids,
+        think_mode,
     ) = await _parse_request_payload(request)
     final_message = build_user_message(message, uploaded_path)
     if not final_message.strip():
@@ -353,6 +384,7 @@ async def start_chat(request: Request):
         )
 
     config = await load_agent_run_config(agent_id, model_id=model_id)
+    _apply_think_mode_override(config, think_mode)
     runner = AgentRunner(storage=SqliteStorage())
     task_id, session_id = await runner.start(
         session_id=session_id or str(uuid.uuid4()),
@@ -405,6 +437,7 @@ async def retry_chat(body: RetryRequest):
     agent_id = await storage.get_session_agent_id(session_id)
     model_id = (body.model_id or "").strip() or None
     config = await load_agent_run_config(agent_id, model_id=model_id)
+    _apply_think_mode_override(config, body.think_mode)
 
     runner = AgentRunner(storage=storage)
     task_id, session_id = await runner.setup(session_id, config)
@@ -441,6 +474,7 @@ async def edit_chat(body: EditRequest):
     agent_id = await storage.get_session_agent_id(session_id)
     model_id = (body.model_id or "").strip() or None
     config = await load_agent_run_config(agent_id, model_id=model_id)
+    _apply_think_mode_override(config, body.think_mode)
 
     runner = AgentRunner(storage=storage)
     task_id, session_id = await runner.setup(session_id, config)
