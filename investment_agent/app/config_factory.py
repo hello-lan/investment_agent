@@ -14,7 +14,7 @@ from ..agent.config import (
 )
 from ..agent.prompts import DEFAULT_SYSTEM_PROMPT
 from ..agent.constants import OffloadSummaryStrategy, ProviderType, LoopMode
-from ..agent.core.provider import ClaudeProvider, ModelProvider, OpenAICompatProvider
+from ..agent.llm.provider import ClaudeProvider, ModelProvider, OpenAICompatProvider
 from ..agent.skills.cache import get_cache
 from ..config import get_settings
 from .storage import SqliteStorage
@@ -108,7 +108,7 @@ def _resolve_engine_params(agent_cfg: dict | None) -> dict:
     if runtime_context_compression_enabled is False:
         context_trim_token_threshold = 0
 
-    from ..agent.core.subagent_config import merge_engine_subagent_block
+    from ..agent.core.subagent.config import merge_engine_subagent_block
 
     # L1：主 Agent 的子运行时默认；兼容旧扁平 subagent_token_budget
     flat_sub_budget = _resolve_preferring_agent(

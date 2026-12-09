@@ -5,17 +5,21 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, AsyncGenerator, Protocol
 
 
 class ExecutionLoop(Protocol):
     """LLM 执行策略接口。
 
-    当前实现：agent/core/engine.py 的 AgentEngine（双循环模式）。
+    当前实现：agent/core/loop/base_loop.py 的 BaseLoopEngine（模板方法 + 双循环子类）。
     可替换为 Tree-of-Thought、ReAct 等其他执行策略。
 
     system_prompt / tools / provider 等在构造时注入，
     run() 仅接收消息列表并逐事件 yield 字典。
+    编排层（runner / subagent_runtime / 群聊）只允许通过下列配置面
+    表达意图，不得读写引擎私有字段。
     """
 
     @property
@@ -29,6 +33,52 @@ class ExecutionLoop(Protocol):
 
     @property
     def total_cache_creation_tokens(self) -> int: ...
+
+    # ── 对外配置面 ──
+
+    def register_tool(self, schema: dict, handler: Any, risk_level: int = 0) -> None: ...
+
+    def register_skill(self, skill: Any) -> None: ...
+
+    def append_system_prompt(self, text: str) -> None:
+        """向基础 system prompt 追加一段说明。"""
+        ...
+
+    def set_allowed_skills(self, names: Iterable[str]) -> None: ...
+
+    @property
+    def allowed_skills(self) -> frozenset[str]: ...
+
+    def mount_subagents(self, subagents: Iterable[dict]) -> None: ...
+
+    @property
+    def mounted_subagents(self) -> Mapping[str, dict]: ...
+
+    def set_delegation(
+        self, definitions: Mapping[str, dict], chain: Sequence[dict] = (),
+    ) -> None: ...
+
+    @property
+    def delegation_definitions(self) -> Mapping[str, dict]: ...
+
+    @property
+    def delegation_chain(self) -> tuple[dict, ...]: ...
+
+    def is_task_delegated(self, task_fp: str) -> bool: ...
+
+    def mark_task_delegated(self, task_fp: str) -> None: ...
+
+    @property
+    def interrupt_event(self) -> asyncio.Event: ...
+
+    def bind_interrupt_event(self, event: asyncio.Event) -> None: ...
+
+    @property
+    def interrupted(self) -> bool: ...
+
+    def messages_snapshot(self) -> list[dict]: ...
+
+    def interrupt(self) -> None: ...
 
     async def run(
         self,
@@ -50,6 +100,7 @@ class ContextManagerProtocol(Protocol):
         system_prompt: str,
         tools: list[dict],
         messages: list[dict],
+        risk_levels: dict[str, int] | None = None,
     ) -> Any:
         """处理上下文预算，返回 ContextResult。
 
@@ -63,6 +114,8 @@ class ContextManagerProtocol(Protocol):
         - total_tokens: int
         - model_max_tokens: int
         - warnings: list[str]
+
+        risk_levels: 工具名 → 风险等级，预算不足时优先保留低风险工具。
         """
         ...
 
@@ -85,21 +138,66 @@ class Storage(Protocol):
         ...
 
     async def save_user_message(
-        self, session_id: str, content: str,
+        self, session_id: str, content: str, task_id: str | None = None,
     ) -> str:
         """保存用户消息，返回 message_id。"""
         ...
 
     async def save_assistant_message(
-        self, session_id: str, content: str,
+        self, session_id: str, content: str, task_id: str | None = None,
     ) -> str:
         """保存 assistant 回复，返回 message_id。"""
         ...
 
     async def save_group_message(
         self, session_id: str, content: str, speaker: str, speaker_name: str,
+        task_id: str | None = None,
     ) -> str:
         """保存群聊消息（带发言者标签），返回 message_id。"""
+        ...
+
+    async def save_plan(
+        self,
+        *,
+        session_id: str,
+        plan_kind: str,
+        overview: str,
+        steps: list[dict],
+        markdown: str,
+        markdown_path: str,
+        run_task_id: str | None = None,
+        source_user_message_id: str | None = None,
+    ) -> dict:
+        """保存不可变计划版本并返回完整计划记录。"""
+        ...
+
+    async def get_latest_plan(self, session_id: str) -> dict | None:
+        """查询会话最新计划版本。"""
+        ...
+
+    async def get_plan(self, plan_id: str) -> dict | None:
+        """按计划 ID 查询不可变版本。"""
+        ...
+
+    async def claim_plan_for_execution(
+        self, plan_id: str, session_id: str | None = None,
+    ) -> dict | None:
+        """原子领取可执行的计划版本。"""
+        ...
+
+    async def update_plan_status(
+        self,
+        plan_id: str,
+        status: str,
+        *,
+        run_task_id: str | None = None,
+        finished: bool = False,
+    ) -> None:
+        """更新计划执行状态。"""
+        ...
+
+    async def set_message_task(self, message_id: str | None, task_id: str) -> None:
+        """把已保存的消息归到某个 task 名下。"""
         ...
 
     async def load_group_timeline(self, session_id: str) -> list[dict]:

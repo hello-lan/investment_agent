@@ -69,6 +69,8 @@ class EventType(StrEnum):
     INTERRUPTED = "interrupted"
     STEP_START = "step_start"
     PLAN_READY = "plan_ready"
+    PLAN_PROGRESS = "plan_progress"
+    COORDINATOR_LLM = "coordinator_llm"
 
     # 文本
     TEXT_DELTA = "text_delta"
@@ -93,6 +95,31 @@ class EventType(StrEnum):
     _DELEGATE_DONE = "__delegate_done__"
     _DELEGATE_ERROR = "__delegate_error__"
 
-    # 群聊（多 Agent）轮次
+    # 子Agent 生命周期（depth >= 1 时携带 delegate_id / depth / agent_type）
+    AGENT_START = "agent_start"
+    AGENT_END = "agent_end"
+
+    # 群聊（多 Agent）
     ROUND_START = "round_start"
     GROUP_NOTICE = "group_notice"
+    ROUTE = "route"
+    HOST_MESSAGE = "host_message"
+    MEMBER_TURN_START = "member_turn_start"
+    MEMBER_TURN_END = "member_turn_end"
+
+
+# 委派层级约定：
+#   depth 缺省 / 0  → 主引擎自身产出的事件（含「派发委派」这一动作本身）
+#   depth >= 1      → 子Agent 内部产出的事件，必须同时带 delegate_id
+# 事件 type 永远是语义基础类型，不再用 sub_ 前缀编码层级。
+
+
+def event_depth(event: dict) -> int:
+    """读取事件的委派层级；缺失或非法值按 0 处理。"""
+    raw = event.get("depth")
+    if raw is None:
+        return 0
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return 0

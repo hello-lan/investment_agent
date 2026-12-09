@@ -72,7 +72,7 @@ def expand_with_dependencies(skill_names: list[str]) -> list[str]:
     """展开技能列表，包含 orch 技能的 depends_on 传递依赖。
 
     复用 resolve_dependencies() 的 DFS 拓扑排序，自动将 orch 技能声明的
-    依赖技能加入列表。用于 AccessPolicy 和 _allowed_skill_names 的构建。
+    依赖技能加入列表。用于 AccessPolicy 和引擎技能白名单的构建。
     """
     from .loader import _registry, _skills_dir, reload_skills
 

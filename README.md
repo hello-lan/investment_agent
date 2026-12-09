@@ -112,7 +112,13 @@ start.bat --port 8000
 | `dual_loop` | 每步推理并调用工具；每隔若干步插入慢思考，复盘进度并纠偏 |
 | `react` | 单循环推理，适合轻量工具调用 |
 
-聊天窗口可以在「执行」和「规划」之间切换，状态记在会话的 `collaboration_mode` 上，下一条消息生效。规划轮只开放读取、检索和 `propose_plan`；计划写到 `data/plans/{session_id}.md`。用户批准后才切回执行，并按该文件自动跑一轮。
+聊天窗口可以在「执行」和「规划」之间切换，状态记在会话的 `collaboration_mode` 上，下一条消息生效。规划轮只开放读取、检索和 `propose_plan`；每个计划版本写到 `data/plans/{session_id}/{task_id}.md`，同时把 Markdown、内容哈希和状态存入 SQLite。用户批准时绑定具体 `plan_id`，执行轮读取数据库中的不可变快照，不依赖可被替换的计划文件。继续在规划模式补充要求会生成新版本，旧版本标记为「已替换」。
+
+群聊主持人在创建时可选择 `simple` 或 `react` 执行模式。`simple` 保持每个派发波次一次路由决策；`react` 复用通用 ReAct 执行循环，可在同一用户回合内检查成员能力、并行派发、读取结果、追问并继续决策，但只暴露群聊受控工具。ReAct 的主持人决策步数可单独配置，成员派发轮数仍由“最大讨论轮数”限制；直接 `@成员` 会绕过主持人循环。
+
+群聊的规划模式会先让相关成员只读调研，再由主持人提交结构化步骤、依赖、负责人、期望输出和验收标准。ReAct 规划允许进行多轮只读调研，调研结果仍会进入计划草稿。批准后按依赖波次执行，步骤状态持久化在 SQLite；某一步失败时，无关分支继续，依赖它的后续步骤标为阻塞。主持人使用 `assign_task`、`ask_bot`、`inspect_member_capabilities`，并以 `finish_discussion` 或 `propose_group_plan` 结束当前循环。
+
+群计划提交优先强制调用 `propose_group_plan`；兼容模型不支持强制工具时回退为严格 JSON。调研结果会保存为计划草稿，计划编译失败后可以定向重试，不会重新运行成员调研。
 
 主循环有步数上限、token 预算、连续同工具调用检测，以及可中断的 SSE 流。长对话在开跑前按预算压缩系统提示词和历史消息；运行中可裁剪上下文，并把过长的工具结果卸载成摘要，原文留在 `data/.offload/`，需要时再用 `read_file` 读回。
 
@@ -130,7 +136,7 @@ Subagent 与父对话隔离：只拿任务说明和自己的工具集，结束�
 data/
 ├── agent.db                      # SQLite
 ├── uploads/                      # 对话上传
-├── plans/                        # 会话规划文件
+├── plans/                        # 版本化会话计划文件
 ├── reports/<股票代码>/
 │   ├── 1_pdf/                    # 下载的 PDF
 │   ├── 2_markdown/               # PDF 转写结果
@@ -192,7 +198,7 @@ investment_agent/                 # 仓库根目录
 |-------|------|
 | `a-share-financial-data` | 股票资料、历史/实时行情、指数、利润表、资产负债表、现金流量表、估值与财务指标、同业可比与偏离标注 |
 | `a-share-valuation` | DCF、相对估值、周期股调整，输出前提显式的观察区间 |
-| `annual-report-redflag-scanner` | 年报索引定向排雷：R001–R038、必查覆盖、风险评级与三大前提 |
+| `annual-report-redflag-scanner` | 年报索引定向排雷：38 条规则标识、必查覆盖、风险评级与三大前提 |
 | `annual-report-prepare` | 下载年报/半年报/季报 PDF → 转 Markdown → 生成同级章节索引 |
 | `full-financial-analysis` | 下载 → 转写 → 建索引 → 单年分析；多年需求再汇总 |
 | `demo_echo` / `demo_brief_report` | 调用链与多参数报告的演示技能 |
@@ -326,6 +332,10 @@ depends_on: []
 会话
   GET    /api/sessions
   GET    /api/sessions/{id}
+  GET    /api/sessions/{id}/plan
+  GET    /api/sessions/{id}/group-plan   # 兼容别名
+  POST   /api/sessions/{id}/group-plan/retry
+  POST   /api/sessions/{id}/approve-plan   # body: {"plan_id": "..."}
   POST   /api/sessions/{id}/title
   PATCH  /api/sessions/{id}/context        设置回放模式：chat 或 full
   DELETE /api/sessions/{id}

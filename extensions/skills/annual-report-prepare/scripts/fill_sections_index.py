@@ -6,6 +6,7 @@ import argparse
 import json
 from pathlib import Path
 
+from anchor_evidence import atomic_write_json, audit_path_for_output
 from index_common import fix_top_level_ranges, semantic_key_for_chapter
 
 
@@ -198,6 +199,17 @@ def main() -> int:
         json.dumps(merged, ensure_ascii=False, indent=2 if args.pretty else None),
         encoding="utf-8",
     )
+    audit_path = audit_path_for_output(output_path)
+    if audit_path.is_file():
+        try:
+            audit = json.loads(audit_path.read_text(encoding="utf-8"))
+            if isinstance(audit, dict):
+                audit["status"] = "ready"
+                audit.setdefault("warnings", [])
+                audit["warnings"].append("filled from Markdown fallback index")
+                atomic_write_json(audit_path, audit, pretty=args.pretty)
+        except (OSError, json.JSONDecodeError, TypeError):
+            pass
     print(
         json.dumps(
             {"output_path": str(output_path), "summary": summary},

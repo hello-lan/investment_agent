@@ -26,7 +26,7 @@ _RUN_COMMAND_PROMPT = """
 
 ### 禁止访问
 - `investment_agent/` — 项目源码，禁止读写
-- `extensions/` — 禁止访问，已启用的技能目录除外（只读）
+- `extensions/` — 禁止访问，已启用的技能目录除外（只读）；任何技能的 `references/*.md` 规则文件可只读
 
 ### 允许访问
 - `data/` — 读写
@@ -171,6 +171,12 @@ class AccessPolicy:
                     )
                 return None  # 已启用技能目录的读操作，允许
 
+            # 任何技能的 references/*.md 规则文档 — 只读放行
+            if self._is_shared_reference_path(rel_path):
+                if self._looks_like_write(command, path_token):
+                    return f"权限拒绝: 规则文件 '{rel_path}' 为只读，不允许写入"
+                return None
+
             # 其他 extensions/ — 全部拒绝
             return (
                 f"权限拒绝: 不允许访问 '{rel_path}'"
@@ -178,6 +184,18 @@ class AccessPolicy:
             )
 
         return None  # 不在禁止目录中，放行
+
+    @staticmethod
+    def _is_shared_reference_path(rel_path: str) -> bool:
+        """extensions/skills/{任意技能}/references/*.md：静态规则文档，只读放行。"""
+        parts = rel_path.replace("\\", "/").split("/")
+        return (
+            len(parts) >= 5
+            and parts[0] == "extensions"
+            and parts[1] == "skills"
+            and parts[3] == "references"
+            and parts[-1].lower().endswith(".md")
+        )
 
     # ── 路径解析 ──────────────────────────────────────────────────────
 

@@ -136,6 +136,112 @@ async def _get_financial_indicators(symbol: str) -> str:
         return f"获取财务指标失败: {e}"
 
 
+# ── 年报原子取数（衍生 action）────────────────────────────────
+# 只输出报表原始字段（单位：元），不做任何派生指标。
+# 毛利率、ROE、生产资产占比等口径由调用方（如 multi-year-trend）自行组合。
+
+_YEARS_MAX = 10
+
+
+def _parse_statements(statement: str | None) -> list[str] | None:
+    """把 --statement 解析为报表键列表；all 或空 → None（表示全部）。"""
+    if not statement:
+        return None
+    parts = [p for p in str(statement).replace(" ", "").split(",") if p]
+    if not parts or "all" in parts:
+        return None
+    invalid = [p for p in parts if p not in ("balance", "income", "cashflow")]
+    if invalid:
+        raise ValueError(f"未知报表: {', '.join(invalid)}（可选 balance/income/cashflow/all）")
+    return parts
+
+
+def _statements_module():
+    """延迟导入同目录的原子取数模块。"""
+    import statements
+
+    return statements
+
+
+async def _get_financial_statements(
+    symbol: str,
+    years: int = 5,
+    statement: str = "all",
+    fields: str | None = None,
+) -> str:
+    """年报三大报表原始字段（元）。不含任何派生指标。"""
+    module = _statements_module()
+    try:
+        years = max(1, min(int(years), _YEARS_MAX))
+    except (TypeError, ValueError):
+        years = 5
+    try:
+        statement_keys = _parse_statements(statement)
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2)
+
+    try:
+        payload = await _run_sync(module.fetch_annual, symbol, years, statement_keys)
+    except Exception as exc:  # 依赖或网络异常，返回结构化错误而不是栈
+        return json.dumps(
+            {"symbol": symbol, "unit": "元", "rows": [], "error": str(exc)},
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    field_filter = None
+    if fields:
+        field_filter = {item.strip() for item in str(fields).split(",") if item.strip()}
+
+    catalog = {}
+    for key in statement_keys or list(module.FIELDS):
+        catalog[key] = {
+            field: meta["label"]
+            for field, meta in module.FIELDS[key].items()
+            if field_filter is None or field in field_filter
+        }
+
+    rows = payload.get("rows", [])
+    if field_filter is not None:
+        for row in rows:
+            for key, labels in catalog.items():
+                if row.get(key) is None:
+                    continue
+                row[key] = {field: row[key].get(field) for field in labels}
+
+    result = {
+        "symbol": payload.get("symbol", symbol),
+        "name": payload.get("name", ""),
+        "years_requested": payload.get("years_requested", years),
+        "annual_periods": payload.get("annual_periods", 0),
+        "period_range": payload.get("period_range", ""),
+        "unit": "元",
+        "statement": statement_keys or ["balance", "income", "cashflow"],
+        "fields": catalog,
+        "rows": rows,
+        "warnings": payload.get("warnings", []),
+        "errors": payload.get("errors", {}),
+    }
+    return json.dumps(result, ensure_ascii=False, indent=2)
+
+
+async def _list_financial_fields(symbol: str = "", statement: str = "all") -> str:
+    """列出原子字段目录：报表 → 字段键 → 中文名。symbol 仅为兼容 CLI 必填参数。"""
+    module = _statements_module()
+    try:
+        statement_keys = _parse_statements(statement) or list(module.FIELDS)
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2)
+
+    catalog = {
+        key: {field: meta["label"] for field, meta in module.FIELDS[key].items()}
+        for key in statement_keys
+    }
+    return json.dumps(
+        {"unit": "元", "statements": catalog}, ensure_ascii=False, indent=2
+    )
+
+
 # ── 同业对比（衍生 action）────────────────────────────────────
 
 async def _fetch_peer_indicators(symbol: str) -> dict | None:
@@ -310,8 +416,21 @@ async def _compare_peers(symbol: str, peer_count: int = 5) -> str:
     }
     return json.dumps(result, ensure_ascii=False, indent=2)
 
-async def _get_dividend_history(symbol: str) -> str:
-    """历史分红配送详情（东方财富）。"""
+async def _get_dividend_history(symbol: str, format: str = "table") -> str:
+    """历史分红配送详情（东方财富）。format=json 时返回原始行，便于调用方自行汇总。"""
+    if str(format).lower() == "json":
+        payload = await _run_sync(_statements_module().fetch_dividends, symbol)
+        return json.dumps(
+            {
+                "symbol": symbol,
+                "unit": "现金分红-现金分红比例=每10股派现(元)；总股本=股",
+                "rows": payload.get("rows", []),
+                "error": payload.get("error", ""),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
     import akshare as ak
     try:
         df = await _run_sync(ak.stock_fhps_detail_em, symbol=symbol)
@@ -404,6 +523,8 @@ _HANDLERS = {
     "get_cash_flow": _get_cash_flow,
     "get_valuation": _get_valuation,
     "get_financial_indicators": _get_financial_indicators,
+    "get_financial_statements": _get_financial_statements,
+    "list_financial_fields": _list_financial_fields,
     "get_dividend_history": _get_dividend_history,
     "get_share_repurchase": _get_share_repurchase,
     "get_company_dynamics": _get_company_dynamics,
@@ -433,6 +554,22 @@ def main():
         "--peer-count", type=int, default=5,
         help=f"同业对比公司数量（仅 list_peers/compare_peers，默认 5，上限 {_PEER_COUNT_MAX}）",
     )
+    parser.add_argument(
+        "--years", type=int, default=5,
+        help=f"年报年数（仅 get_financial_statements，默认 5，上限 {_YEARS_MAX}）",
+    )
+    parser.add_argument(
+        "--statement", default="all",
+        help="报表范围（仅 get_financial_statements/list_financial_fields）：all / balance / income / cashflow，可逗号组合",
+    )
+    parser.add_argument(
+        "--fields", default="",
+        help="字段过滤（仅 get_financial_statements）：逗号分隔的字段键，默认返回该报表现有全部字段",
+    )
+    parser.add_argument(
+        "--format", default="table", choices=["table", "json"],
+        help="输出格式（仅 get_dividend_history/stock 类表格 action，默认 table）",
+    )
     args = parser.parse_args()
 
     handler = _HANDLERS[args.action]
@@ -444,6 +581,14 @@ def main():
         kwargs["count"] = args.count
     if "peer_count" in params:
         kwargs["peer_count"] = args.peer_count
+    if "years" in params:
+        kwargs["years"] = args.years
+    if "statement" in params:
+        kwargs["statement"] = args.statement
+    if "fields" in params:
+        kwargs["fields"] = args.fields
+    if "format" in params:
+        kwargs["format"] = args.format
 
     result = asyncio.run(handler(**kwargs))
     print(result)

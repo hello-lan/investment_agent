@@ -25,7 +25,9 @@ No test suite, linting, or type-checking is configured yet.
 
 `investment_agent/main.py` creates the FastAPI app (`investment_agent:app`), mounts `app/static/` for frontend files, serves Jinja2 templates from `app/templates/`, and registers seven API routers from `app/api/`. A Jinja2 `tabs` list is passed to every template for the nav bar.
 
-### Dual-loop execution engine (`agent/core/engine.py`)
+### Dual-loop execution engine (`agent/core/loop/base_loop.py` + `dual_loop.py`)
+
+`core/` 按职责分为四个子包：`loop/`（循环基类、ReAct/双循环、慢思考、安全检查、运行期状态）、`execution/`（工具执行 + token 计量）、`assembly/`（引擎工厂与运行中引擎注册表）、`subagent/`（子 Agent 配置解析与运行时）。LLM 适配层在 `agent/llm/`，system prompt 拼装在 `agent/prompts/builder.py`，`agent/events.py` 负责事件→trace_detail 映射。
 
 `AgentEngine` orchestrates an LLM reasoning → tool call → result → repeat loop:
 
@@ -33,9 +35,14 @@ No test suite, linting, or type-checking is configured yet.
 - **Slow thinking** (every N steps, default 3): appends a meta-prompt asking the model to reflect on progress and strategy.
 - **Safety guards**: max steps (30), token budget (100k), dead-loop detection (same tool called ≥3 consecutive times; `run_command` is whitelisted from this check), and graceful interruption via `asyncio.Event`.
 
-The engine yields `dict` events (`text_delta`, `tool_call`, `tool_result`, `slow_think`, `done`, `error`, `interrupted`) that `chat.py` serializes into SSE.
+The engine yields `dict` events that `task_manager.py` serializes into SSE.
 
-### Multi-model abstraction (`agent/core/provider.py`)
+**Event contract** (`agent/constants.py::EventType`):
+- `type` is always the semantic base type (`text_delta`, `tool_call`, `tool_result`, `slow_think`, `error`, `interrupted`, `agent_start`, `agent_end`, plus group types `round_start`, `route`, `group_notice`, `host_message`, `member_turn_start`, `member_turn_end`). Never encode hierarchy into the type string.
+- Hierarchy is carried by `depth`: absent/`0` = the main engine's own event (including the delegation *dispatch* tool call/result); `>= 1` = an event produced inside a subagent or group member, which also carries `delegate_id` (and `parent_delegate_id` when nested deeper).
+- Both `app/task_manager.py` and `static/js/chat.js` route by `depth`, not by string prefix. `agent/events.py::build_trace_detail` maps an event to the `trace_log` detail using the same rule.
+
+### Multi-model abstraction (`agent/llm/provider.py`)
 
 `ModelProvider` is an ABC with two implementations:
 - `ClaudeProvider` — native Anthropic SDK (content blocks format).
@@ -77,9 +84,9 @@ Skills are higher-level analysis capabilities defined by `SKILL.md` files (YAML 
 
 File upload supports `.txt`, `.md`, `.pdf`, `.xlsx`, `.xls`, `.docx`, `.doc` (max 10MB, extracted text capped at 50k chars). PDF uses pdfplumber; Excel uses openpyxl/xlrd; Word uses python-docx.
 
-### Session isolation (`agent/core/session.py`)
+### Session isolation (`agent/core/assembly/engine_registry.py`)
 
-A global `_engines: dict[task_id → AgentEngine]` dictionary ensures concurrent users get independent engine instances. Engines are created by `create_engine()`, retrieved by `get_engine()`, and removed by `remove_engine()` after the SSE stream ends.
+`agent/core/assembly/engine_registry.py` holds a process-level `engine_registry` (task_id → engine) shared by `AgentRunner` and `GroupAgentRunner`. Engines are registered on `start()`/`setup()`, retrieved via `AgentRunner.get_engine(task_id)`, interrupted via `AgentRunner.interrupt(task_id)`, and removed by `cleanup(task_id)` after the SSE stream ends.
 
 ### Context compression (`agent/context/compressor.py`)
 
@@ -142,4 +149,4 @@ Optionally add a `scripts/` directory with a Python entry point. The script rece
 5. **输出报告** — 会话概览 + 执行时间线 + 委派统计 + 问题列表（含 trace 证据）+ 改进方案
 6. **讨论实施** — 逐问题与用户确认，区分代码/skill/配置修改，按优先级执行
 
-关键文件：`agent/core/engine.py`（引擎+委派+死循环+token）、`agent/config.py`（默认参数）、`extensions/skills/{skill}/SKILL.md`（编排流程）
+关键文件：`agent/core/loop/base_loop.py`（引擎主循环 + 委派）、`agent/core/execution/tool_executor.py`（死循环检测）、`agent/core/execution/token_meter.py`（token）、`agent/config.py`（默认参数）、`extensions/skills/{skill}/SKILL.md`（编排流程）

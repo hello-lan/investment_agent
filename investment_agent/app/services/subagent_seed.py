@@ -7,7 +7,7 @@ import logging
 import re
 from pathlib import Path
 
-from ...agent.core.subagent_config import extract_runtime_config_from_frontmatter
+from ...agent.core.subagent.config import extract_runtime_config_from_frontmatter
 from ...config import resolve_subagents_dir
 from ..db import get_db
 
@@ -115,6 +115,7 @@ def parse_subagent_markdown(text: str) -> dict:
         "skills": _parse_csv_list(fields.get("skills")),
         "model_id": (fields.get("model") or fields.get("model_id") or "").strip(),
         "dynamic": _parse_bool(fields.get("dynamic")),
+        "meta": _parse_bool(fields.get("meta")),
         "runtime_config": extract_runtime_config_from_frontmatter(fields),
         "system_prompt": body.lstrip("\r\n"),
     }
@@ -144,6 +145,7 @@ def _build_builtin_entry(parsed: dict) -> dict:
         "tools": list(parsed.get("tools") or []),
         "skills": list(parsed.get("skills") or []),
         "dynamic": bool(parsed.get("dynamic")),
+        "meta": bool(parsed.get("meta")),
         "runtime_config": dict(parsed.get("runtime_config") or {}),
         "builtin": True,
         "created_at": None,
@@ -192,9 +194,14 @@ async def load_builtin_subagents(directory: Path | None = None) -> dict:
             logger.warning("加载内置 Subagent 失败 %s: %s", path.name, exc)
 
     logger.info(
-        "内置 Subagent 加载完成: loaded=%s failed=%s",
+        "内置 Subagent 加载完成: loaded=%s failed=%s meta=%s",
         stats["loaded"],
         stats["failed"],
+        sorted(
+            item.get("name") or ""
+            for item in _BUILTIN_BY_ID.values()
+            if item.get("meta")
+        ),
     )
     return stats
 

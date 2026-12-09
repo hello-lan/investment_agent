@@ -153,6 +153,7 @@ async def init_db() -> None:
                 tools         TEXT DEFAULT '[]',      -- 工具列表（JSON）
                 skills        TEXT DEFAULT '[]',      -- 技能列表（JSON）
                 runtime_config TEXT,                  -- 子运行时覆盖（JSON，可空=跟随主 Agent）
+                meta          INTEGER DEFAULT 0,      -- 元 Subagent：可被其他 Subagent 嵌套委派
                 created_at    TEXT,
                 updated_at    TEXT
             );
@@ -165,6 +166,8 @@ async def init_db() -> None:
                 host_name        TEXT DEFAULT '主持人',  -- 主持人展示名
                 host_model_id    TEXT,                   -- 主持人模型（models 表 id，可空=默认模型）
                 host_prompt      TEXT,                   -- 主持人系统提示词（含路由规则；空=用默认）
+                host_loop_mode   TEXT DEFAULT 'simple',  -- 主持人循环：simple=单步路由 react=多步 ReAct
+                host_max_steps   INTEGER DEFAULT 8,      -- ReAct 主持人最多模型决策步数
                 avatar           TEXT,                   -- 头像相对 data/ 的路径，空=默认群聊头像
                 member_agent_ids TEXT DEFAULT '[]',      -- 成员引用（agents.id JSON 数组，保序）
                 summarize        INTEGER DEFAULT 0,      -- 0=只转发 1=结束前由主持人追加最终答复
@@ -200,11 +203,72 @@ async def init_db() -> None:
             CREATE TABLE IF NOT EXISTS messages (
                 id          TEXT PRIMARY KEY,         -- 消息 ID
                 session_id  TEXT NOT NULL,            -- 所属会话 ID
+                task_id     TEXT,                     -- 产生该消息的任务 ID
+                group_task_id TEXT,                   -- 群计划/协调任务 ID
                 role        TEXT NOT NULL,            -- 角色（user / assistant / system / tool）
                 content     TEXT,                     -- 消息内容
                 tool_calls  TEXT,                     -- 工具调用信息（JSON）
                 token_usage TEXT,                     -- Token 用量（JSON）
                 created_at  TEXT                      -- 创建时间
+            );
+
+            -- 会话计划：单 Agent 保存 Markdown 快照，群聊另存结构化步骤
+            CREATE TABLE IF NOT EXISTS group_plans (
+                id              TEXT PRIMARY KEY,
+                session_id      TEXT NOT NULL,
+                run_task_id     TEXT,
+                source_user_message_id TEXT,
+                plan_kind       TEXT NOT NULL DEFAULT 'group',
+                version         INTEGER NOT NULL,
+                status          TEXT NOT NULL,
+                overview        TEXT NOT NULL,
+                plan_json       TEXT NOT NULL,
+                markdown_text   TEXT NOT NULL DEFAULT '',
+                markdown_path   TEXT NOT NULL,
+                content_hash    TEXT NOT NULL DEFAULT '',
+                created_at      TEXT NOT NULL,
+                approved_at     TEXT,
+                finished_at     TEXT,
+                UNIQUE(session_id, version)
+            );
+
+            -- 群聊任务：既表示已批准计划中的步骤，也表示运行期的协调任务
+            CREATE TABLE IF NOT EXISTS group_tasks (
+                id                 TEXT PRIMARY KEY,
+                session_id         TEXT NOT NULL,
+                run_task_id        TEXT,
+                plan_id            TEXT,
+                step_id            TEXT,
+                parent_task_id     TEXT,
+                assignee_agent_id  TEXT NOT NULL,
+                title              TEXT NOT NULL,
+                instruction        TEXT NOT NULL,
+                expected_output    TEXT DEFAULT '',
+                depends_on         TEXT NOT NULL DEFAULT '[]',
+                status             TEXT NOT NULL,
+                result_message_id  TEXT,
+                result_text        TEXT DEFAULT '',
+                error              TEXT,
+                round_no           INTEGER,
+                created_at         TEXT NOT NULL,
+                started_at         TEXT,
+                finished_at        TEXT,
+                UNIQUE(plan_id, step_id)
+            );
+
+            -- 群计划编译草稿：保留已完成调研，计划生成失败时只需重试编译
+            CREATE TABLE IF NOT EXISTS group_plan_drafts (
+                id                     TEXT PRIMARY KEY,
+                session_id             TEXT NOT NULL,
+                source_task_id         TEXT,
+                source_user_message_id TEXT,
+                research_json          TEXT NOT NULL DEFAULT '[]',
+                status                 TEXT NOT NULL,
+                plan_id                TEXT,
+                error_code             TEXT,
+                error_message          TEXT,
+                created_at             TEXT NOT NULL,
+                updated_at             TEXT NOT NULL
             );
 
             -- Token 成本日志
@@ -720,6 +784,8 @@ async def init_db() -> None:
             ("groups", "max_rounds", "INTEGER DEFAULT 3"),
             ("groups", "max_members_per_round", "INTEGER DEFAULT 3"),
             ("groups", "route_score_threshold", "REAL DEFAULT 0.6"),
+            ("groups", "host_loop_mode", "TEXT DEFAULT 'simple'"),
+            ("groups", "host_max_steps", "INTEGER DEFAULT 8"),
             ("sessions", "current_task_id", "TEXT"),
             ("sessions", "input_tokens", "INTEGER DEFAULT 0"),
             ("sessions", "output_tokens", "INTEGER DEFAULT 0"),
@@ -733,6 +799,11 @@ async def init_db() -> None:
             ("sessions", "group_id", "TEXT"),
             ("messages", "speaker", "TEXT"),
             ("messages", "speaker_name", "TEXT"),
+            ("messages", "task_id", "TEXT"),
+            ("messages", "group_task_id", "TEXT"),
+            ("group_plans", "plan_kind", "TEXT NOT NULL DEFAULT 'group'"),
+            ("group_plans", "markdown_text", "TEXT NOT NULL DEFAULT ''"),
+            ("group_plans", "content_hash", "TEXT NOT NULL DEFAULT ''"),
             ("trace_log", "agent_name", "TEXT"),
             ("trace_log", "detail_size", "INTEGER DEFAULT 0"),
             ("cost_log", "agent_name", "TEXT"),
@@ -749,6 +820,7 @@ async def init_db() -> None:
             ("models", "cache_creation_price", "REAL"),
             ("models", "is_utility", "INTEGER DEFAULT 0"),
             ("subagents", "runtime_config", "TEXT"),
+            ("subagents", "meta", "INTEGER DEFAULT 0"),
         ]
         await _ensure_columns(db, column_migrations)
         await _backfill_implicit_agent_tools(db)
@@ -839,6 +911,22 @@ async def init_db() -> None:
         await db.execute(
             "UPDATE sessions SET status = 'active', current_task_id = NULL WHERE status = 'running'"
         )
+        await db.execute(
+            "UPDATE group_tasks SET status = 'interrupted', finished_at = COALESCE(finished_at, ?) "
+            "WHERE status = 'running'",
+            (datetime.now(timezone.utc).isoformat(),),
+        )
+        await db.execute(
+            "UPDATE group_plans SET status = 'interrupted', finished_at = COALESCE(finished_at, ?) "
+            "WHERE status = 'running'",
+            (datetime.now(timezone.utc).isoformat(),),
+        )
+        await db.execute(
+            "UPDATE group_plan_drafts SET status = 'retry_pending', "
+            "error_code = 'interrupted', error_message = 'server restarted', "
+            "updated_at = ? WHERE status IN ('compiling', 'research_ready')",
+            (datetime.now(timezone.utc).isoformat(),),
+        )
         await db.commit()
 
         # 辅助模型：没有任何 is_utility=1 时，把最早创建的一条标上（与列表顺序一致）
@@ -872,6 +960,25 @@ async def init_db() -> None:
                 ON trace_log(created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_trace_session_created
                 ON trace_log(session_id, created_at DESC);
+
+            CREATE INDEX IF NOT EXISTS idx_group_plans_session
+                ON group_plans(session_id, version DESC);
+            CREATE INDEX IF NOT EXISTS idx_group_plans_run
+                ON group_plans(run_task_id, status);
+            CREATE INDEX IF NOT EXISTS idx_group_tasks_session
+                ON group_tasks(session_id, created_at, id);
+            CREATE INDEX IF NOT EXISTS idx_group_tasks_plan
+                ON group_tasks(plan_id, created_at, id);
+            CREATE INDEX IF NOT EXISTS idx_group_tasks_run
+                ON group_tasks(run_task_id, status, created_at);
+            CREATE INDEX IF NOT EXISTS idx_group_plan_drafts_session
+                ON group_plan_drafts(session_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_group_plan_drafts_status
+                ON group_plan_drafts(session_id, status, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_messages_group_task
+                ON messages(group_task_id, created_at);
+            CREATE INDEX IF NOT EXISTS idx_messages_session_created
+                ON messages(session_id, created_at DESC);
 
             -- stock 索引：加速 code + report_date 查询
             CREATE INDEX IF NOT EXISTS idx_stock_indicators_code_date

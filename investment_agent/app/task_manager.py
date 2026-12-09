@@ -13,21 +13,24 @@ import logging
 from typing import Any, AsyncGenerator
 
 from ..agent.runner import AgentRunner
-from ..agent.core.base_loop import BaseLoopEngine
-from ..agent.core.events import build_trace_detail
+from ..agent.constants import EventType, event_depth
+from ..agent.core import BaseLoopEngine
+from ..agent.events import build_trace_detail
 from .observability.hooks_impl import ObservabilityHooks
 from .observability.cost_tracker import _estimate_cost_usd
 
 logger = logging.getLogger(__name__)
 
 
-# 渲染事件类型：这些事件需要缓冲用于重连回放
+# 渲染事件类型：这些事件需要缓冲用于重连回放（委派层事件另由 depth 判定）
 _RENDER_EVENTS = frozenset({
-    "text_delta", "tool_call", "tool_result",
-    "slow_think", "plan_ready", "done", "error", "interrupted",
+    EventType.TEXT_DELTA, EventType.TOOL_CALL, EventType.TOOL_RESULT,
+    EventType.SLOW_THINK, EventType.PLAN_READY, EventType.PLAN_PROGRESS, EventType.DONE,
+    EventType.ERROR, EventType.INTERRUPTED,
     # 群聊（多 Agent）
-    "route", "member_turn_start", "member_turn_end", "host_message",
-    "budget_status", "round_start", "group_notice",
+    EventType.ROUTE, EventType.MEMBER_TURN_START, EventType.MEMBER_TURN_END,
+    EventType.HOST_MESSAGE, EventType.BUDGET_STATUS, EventType.ROUND_START,
+    EventType.GROUP_NOTICE,
 })
 
 # 任务完成后缓冲保留时间（秒）
@@ -41,7 +44,7 @@ class _TaskState:
         "task_id", "session_id", "engine", "runner", "config",
         "buffer", "subscribers", "status", "done",
         "accumulated_text", "asyncio_task", "last_step",
-        "assistant_saved",
+        "assistant_saved", "terminal_event",
     )
 
     def __init__(
@@ -65,6 +68,7 @@ class _TaskState:
         self.asyncio_task: asyncio.Task | None = None
         self.last_step: int = 0
         self.assistant_saved: bool = False
+        self.terminal_event: str | None = None
 
 
 class TaskManager:
@@ -117,6 +121,7 @@ class TaskManager:
         except asyncio.CancelledError:
             logger.info("Task %s was cancelled", state.task_id)
             state.status = "error"
+            state.terminal_event = "interrupted"
         except Exception as e:
             logger.exception("Task %s failed with exception", state.task_id)
             await self._broadcast(state, {"type": "error", "message": str(e)})
@@ -145,29 +150,49 @@ class TaskManager:
             step = event.get("step")
             if isinstance(step, int):
                 state.last_step = step
+            # depth >= 1 表示子Agent/群成员内部事件，不影响主任务状态
+            is_delegated = event_depth(event) > 0
 
             # 触发 trace hook
             await self._fire_event_hook(hooks, state.last_step, event_type, event)
 
-            # 累积文本
-            if event_type == "text_delta":
+            # 累积文本（只累加主 Agent 自己的输出）
+            if event_type == "text_delta" and not is_delegated:
                 state.accumulated_text += event["content"]
 
             # 终端事件 → cost + cache hooks + 更新会话统计
-            if event_type in ("done", "error", "interrupted") and not cost_logged:
+            if (
+                event_type in ("done", "error", "interrupted")
+                and not is_delegated
+                and not cost_logged
+            ):
                 await self._fire_terminal_hooks(hooks, state.engine, state.last_step, event)
                 await self._update_session_usage(state, event)
                 cost_logged = True
-
-            # 缓冲渲染事件并广播给订阅者（包括子Agent事件）
-            # 嵌套子Agent 事件（带 parent_delegate_id）只写链路日志，不上送聊天前端，
-            # 避免成员气泡里出现重复的工具步骤。
-            nested_trace_only = bool(event.get("parent_delegate_id"))
-            if not nested_trace_only and (
-                event_type in _RENDER_EVENTS or event_type.startswith("sub_")
+            if (
+                event_type in ("done", "error", "interrupted")
+                and not is_delegated
+                and state.terminal_event is None
             ):
+                state.terminal_event = event_type
+                finalize_plan = getattr(state.runner, "finalize_approved_plan", None)
+                if finalize_plan:
+                    try:
+                        await finalize_plan(event_type)
+                    except Exception:
+                        logger.exception(
+                            "Failed to finalize approved plan for task %s", state.task_id
+                        )
+
+            # 缓冲渲染事件并广播给订阅者（包括委派层事件）
+            # - 委派层事件 type 与主层同名，仅靠 depth 区分，无需再加前缀
+            # - 嵌套子Agent 事件（带 parent_delegate_id）只写链路日志，不上送聊天前端，
+            #   避免成员气泡里出现重复的工具步骤
+            nested_trace_only = bool(event.get("parent_delegate_id"))
+            if not nested_trace_only and event_type in _RENDER_EVENTS:
                 # done 前先落库，把 message_id 带给前端（便于 Fork）
                 if event_type == "done" and not state.assistant_saved:
+                    event = {**event, "task_id": state.task_id}
                     try:
                         state.runner.set_assistant_content(state.accumulated_text)
                         msg_id = await self._safe_save_response(state)
@@ -181,9 +206,9 @@ class TaskManager:
                         )
                 await self._broadcast(state, event)
 
-            if event_type == "error":
+            if event_type == "error" and not is_delegated:
                 state.status = "error"
-            elif event_type in ("done", "interrupted"):
+            elif event_type in ("done", "interrupted") and not is_delegated:
                 state.status = "done"
 
     async def _finalize_task(self, state: _TaskState, hooks: ObservabilityHooks) -> None:
@@ -212,7 +237,18 @@ class TaskManager:
         except Exception:
             logger.exception("Failed to save context snapshot for task %s", task_id)
 
-        # 清理引擎（从 _engines 中移除）
+        if state.terminal_event is None:
+            event_type = "error" if state.status == "error" else "interrupted"
+            finalize_plan = getattr(state.runner, "finalize_approved_plan", None)
+            if finalize_plan:
+                try:
+                    await finalize_plan(event_type)
+                except Exception:
+                    logger.exception(
+                        "Failed to finalize approved plan for task %s", task_id
+                    )
+
+        # 清理引擎（从注册表中移除）
         try:
             state.runner.cleanup(task_id)
         except Exception:
@@ -231,16 +267,16 @@ class TaskManager:
         asyncio.create_task(self._cleanup_later(task_id))
 
     async def _safe_save_response(self, state: _TaskState) -> None:
-        """安全保存 assistant 回复：直接使用 state 中的信息，不依赖 _engines 查找。
+        """安全保存 assistant 回复：直接使用 state 中的信息，不依赖引擎表查找。
 
-        原 save_response() 通过遍历 _engines 获取 session_id，
+        原 save_response() 通过遍历全局引擎表获取 session_id，
         但引擎可能已被 cleanup 或因取消而不可用。此方法直接使用 state 中保存的信息。
         """
         if not state.accumulated_text:
             return None
 
         return await state.runner.storage.save_assistant_message(
-            state.session_id, state.accumulated_text,
+            state.session_id, state.accumulated_text, task_id=state.task_id,
         )
 
     async def _safe_save_snapshot(self, state: _TaskState) -> None:
@@ -404,8 +440,9 @@ class TaskManager:
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=30)
                     yield event
-                    # 终端事件后退出
-                    if event.get("type") in ("done", "error", "interrupted"):
+                    # 终端事件后退出（委派层事件 depth>=1 不代表主任务结束）
+                    if event.get("type") in ("done", "error", "interrupted") \
+                            and not event_depth(event):
                         break
                 except asyncio.TimeoutError:
                     # 心跳检查：任务是否还在

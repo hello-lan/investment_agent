@@ -7,6 +7,13 @@ Agent 看到占位符后可通过 run_command: cat 文件路径 重新加载原�
 - "truncate": 取前 N 字符（默认，零成本）
 - "local": 通用抽取式摘要（5 维打分，领域无关）
 - "llm": 调用 LLM 生成语义摘要（高质量，有额外 token 消耗）
+
+按工具分级阈值（DEFAULT_TOOL_OFFLOAD_THRESHOLDS）：
+全局阈值针对"数据型"结果（行情、脚本输出）足够，但技能规则文档是
+执行期间的硬约束——被换成 200 字摘要后 Agent 只能回读文件，容易陷入
+「读 → 卸载 → 回读 → 再卸载」的循环。因此 `Skill`（SKILL.md 正文）与
+`read_file`（references 规则文档）使用更高的阈值；超过该阈值的大文件
+（整份年报片段等）仍照常卸载。
 """
 
 from __future__ import annotations
@@ -20,7 +27,7 @@ from typing import TYPE_CHECKING
 from ..constants import OffloadSummaryStrategy
 
 if TYPE_CHECKING:
-    from ..core.provider import ModelProvider
+    from ..llm.provider import ModelProvider
 
 _log = logging.getLogger(__name__)
 
@@ -48,6 +55,16 @@ _DISCOURSE_MARKERS = (
 
 
 
+# ── 按工具的卸载阈值 ──────────────────────────────────────────────
+# 规则文档类工具的卸载阈值（字符）。未列出的工具用实例的 threshold。
+# 取值依据：当前最大的 SKILL.md 约 12.5k、最大的 references 约 15.4k，
+# 20k 能让它们在压缩后仍留在上下文中；更大的读取（年报片段等）照常卸载。
+DEFAULT_TOOL_OFFLOAD_THRESHOLDS: dict[str, int] = {
+    "Skill": 20_000,
+    "read_file": 20_000,
+}
+
+
 class ContextOffloader:
     """将大体积 tool_result 内容卸载到临时文件，替换为摘要+路径占位符。
 
@@ -62,19 +79,37 @@ class ContextOffloader:
         summary_strategy: str = OffloadSummaryStrategy.TRUNCATE,
         summary_chars: int = 200,
         provider: "ModelProvider | None" = None,
+        tool_thresholds: dict[str, int] | None = None,
+        exempt_tools: set[str] | None = None,
     ):
         self._dir = offload_dir
         self._threshold = threshold
+        self._tool_thresholds = {
+            **DEFAULT_TOOL_OFFLOAD_THRESHOLDS,
+            **(tool_thresholds or {}),
+        }
+        self._exempt_tools = set(exempt_tools or ())
         self._summary_strategy = summary_strategy
         self._summary_chars = summary_chars
         self._provider = provider
         self._counter = 0
         os.makedirs(offload_dir, exist_ok=True)
 
-    def should_offload(self, content: str) -> bool:
-        """判断内容是否需要卸载：超过阈值且尚未卸载。"""
+    def limit_for(self, tool_name: str | None) -> int | None:
+        """返回某工具的卸载阈值；None 表示该工具不卸载。"""
+        if tool_name and tool_name in self._exempt_tools:
+            return None
+        if tool_name and tool_name in self._tool_thresholds:
+            return self._tool_thresholds[tool_name]
+        return self._threshold
+
+    def should_offload(self, content: str, tool_name: str | None = None) -> bool:
+        """判断内容是否需要卸载：超过该工具阈值且尚未卸载。"""
+        limit = self.limit_for(tool_name)
+        if limit is None:
+            return False
         return (
-            len(content) > self._threshold
+            len(content) > limit
             and not content.startswith("[上下文已卸载")
         )
 

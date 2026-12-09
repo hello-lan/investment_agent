@@ -12,32 +12,91 @@ FINANCIAL_REPORT_SPECS = [
     {
         "chapter_id": "financial_report_audit_report",
         "aliases": ["审计报告"],
+        "content_signatures": [
+            ["审计意见", "关键审计事项"],
+            ["审计报告", "注册会计师"],
+        ],
     },
     {
         "chapter_id": "financial_report_consolidated_balance_sheet",
-        "aliases": ["合并资产负债表"],
-    },
-    {
-        "chapter_id": "financial_report_consolidated_cash_flow_statement",
-        "aliases": ["合并现金流量表"],
+        "aliases": [
+            "合并资产负债表",
+            "合并及公司资产负债表",
+            "合并及母公司资产负债表",
+        ],
+        "content_signatures": [
+            ["资产总计", "负债和股东权益总计"],
+            ["资产总计", "负债合计", "股东权益合计"],
+        ],
     },
     {
         "chapter_id": "financial_report_consolidated_income_statement",
-        "aliases": ["合并利润表"],
+        "aliases": [
+            "合并利润表",
+            "合并及公司利润表",
+            "合并及母公司利润表",
+        ],
+        "content_signatures": [
+            ["营业总收入", "营业利润", "利润总额", "净利润"],
+            ["营业收入", "营业成本", "营业利润", "净利润"],
+        ],
+    },
+    {
+        "chapter_id": "financial_report_consolidated_cash_flow_statement",
+        "aliases": [
+            "合并现金流量表",
+            "合并及公司现金流量表",
+            "合并及母公司现金流量表",
+        ],
+        "content_signatures": [
+            [
+                "经营活动",
+                "投资活动",
+                "筹资活动",
+                "现金及现金等价物净增加",
+            ],
+        ],
     },
     {
         "chapter_id": "financial_report_accounting_policy",
-        "aliases": ["重要会计政策及会计估计", "重要会计政策和会计估计"],
+        "aliases": [
+            "重要会计政策及会计估计",
+            "重要会计政策和会计估计",
+            "主要会计政策及会计估计",
+            "主要会计政策和会计估计",
+            "会计政策及会计估计",
+            "会计政策和会计估计",
+            "公司重要会计政策、会计估计",
+            "公司重要会计政策及会计估计",
+            "重要会计政策、会计估计",
+        ],
+        "content_signatures": [
+            ["会计政策", "会计估计"],
+        ],
     },
     {
         "chapter_id": "financial_report_notes",
         "aliases": [
             "合并财务报表主要项目注释",
             "合并财务报表项目注释",
+            "合并财务报表主要项目附注",
+            "合并财务报表项目附注",
             "合并财务报表附注",
             "合并财务报表附注中的项目注释",
             "合并报表附注",
             "财务报表主要项目注释",
+        ],
+        "content_signatures": [
+            [
+                "合并财务报表项目附注",
+                "货币资金",
+                "交易性金融资产",
+            ],
+            [
+                "合并财务报表项目注释",
+                "货币资金",
+                "交易性金融资产",
+            ],
         ],
     },
 ]
@@ -51,9 +110,26 @@ TOP_LEVEL_TOC_PATTERN = re.compile(r"^(第[一二三四五六七八九十]+节)\
 FLEX_HEADING_PATTERN = re.compile(r"^(第[一二三四五六七八九十]+节|[一二三四五六七八九十百]+、|\d+、)")
 PAGE_HEADER_PATTERN = re.compile(r"^##\s*Page\s+(\d+)\s*$", re.IGNORECASE)
 NOTE_ITEM_PATTERN = re.compile(r"^(\d+)、\s*(.+)$")
+PAREN_ARABIC_NOTE_ITEM_PATTERN = re.compile(r"^[（(](\d+)[）)]\s*(.+)$")
 PAREN_NOTE_ITEM_PATTERN = re.compile(r"^[（(]([一二三四五六七八九十百零〇]+)[）)]\s*(.+)$")
 CN_CHILD_HEADING_PATTERN = re.compile(r"^([一二三四五六七八九十百]+、)\s*(.+)$")
 SECTION_PREFIX_PATTERN = re.compile(r"^(第[一二三四五六七八九十]+节)\s*(.*)$")
+FINANCIAL_STATEMENT_HEADING_PATTERN = re.compile(
+    r"^(?:(?:20\d{2}\s*年度|[一二三四五六七八九十百]+)[\s、.]*)?"
+    r"(?:(?:合并|公司|母公司)(?:及(?:公司|母公司))?|合并财务报表)?"
+    r"(?:资产负债表|利润表|现金流量表|股东权益变动表)"
+    r"(?:\s*[（(]续[）)])?$"
+)
+FINANCIAL_NOTE_ROOT_PATTERN = re.compile(
+    r"^(?:(?:20\d{2}\s*年度|[一二三四五六七八九十百]+)[\s、.]*)?"
+    r"(?:合并)?财务报表"
+    r"(?:项目附注|项目注释|主要项目附注|主要项目注释)$"
+)
+ACCOUNTING_POLICY_HEADING_PATTERN = re.compile(
+    r"^(?:[一二三四五六七八九十百]+[\s、.]*)?"
+    r"(?:主要|重要)?会计政策(?:和|及|、)?会计估计"
+    r"(?:\s*[（(]续[）)])?$"
+)
 
 CHINESE_NUMERAL_MAP = {
     "一": 1,
@@ -268,10 +344,19 @@ def line_looks_like_heading(line: str) -> bool:
         (
             "合并财务报表主要项目注释",
             "合并财务报表项目注释",
+            "合并财务报表主要项目附注",
+            "合并财务报表项目附注",
             "合并财务报表附注",
             "合并报表附注",
             "财务报表主要项目注释",
         )
+    ):
+        return True
+    unnumbered = strip_heading_prefix(stripped)
+    if (
+        FINANCIAL_STATEMENT_HEADING_PATTERN.match(unnumbered)
+        or FINANCIAL_NOTE_ROOT_PATTERN.match(unnumbered)
+        or ACCOUNTING_POLICY_HEADING_PATTERN.match(unnumbered)
     ):
         return True
     return bool(FLEX_HEADING_PATTERN.match(stripped)) or stripped.startswith(
@@ -335,6 +420,7 @@ def line_looks_like_peer_heading(line: str) -> bool:
 def clean_note_item_name(text: str) -> str:
     cleaned = re.sub(r"\s+[√□▢■].*$", "", text.strip())
     cleaned = re.sub(r"\s+(适用|不适用).*$", "", cleaned)
+    cleaned = re.sub(r"\s*[（(]\s*续\s*[）)]\s*$", "", cleaned)
     return cleaned.strip()
 
 
@@ -357,16 +443,20 @@ def parse_note_item_heading(line: str) -> tuple[str, str, str] | None:
         raw_title = match.group(2)
         display_prefix = f"{item_no}、"
     else:
-        paren = PAREN_NOTE_ITEM_PATTERN.match(stripped)
-        if paren:
-            cn_no = paren.group(1)
-            arabic = chinese_numeral_to_int(cn_no)
-            if arabic is None:
-                return None
-            item_no = str(arabic)
-            raw_title = paren.group(2)
-            display_prefix = f"（{cn_no}）"
-
+        paren_arabic = PAREN_ARABIC_NOTE_ITEM_PATTERN.match(stripped)
+        if paren_arabic:
+            item_no = paren_arabic.group(1)
+            raw_title = paren_arabic.group(2)
+            display_prefix = f"({item_no}) "
+        else:
+            paren_cn = PAREN_NOTE_ITEM_PATTERN.match(stripped)
+            if paren_cn:
+                cn_no = paren_cn.group(1)
+                arabic = chinese_numeral_to_int(cn_no)
+                if arabic is not None:
+                    item_no = str(arabic)
+                    raw_title = paren_cn.group(2)
+                    display_prefix = f"（{cn_no}）"
     if not item_no or raw_title is None or display_prefix is None:
         return None
 

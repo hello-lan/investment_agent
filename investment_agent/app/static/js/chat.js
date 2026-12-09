@@ -2,11 +2,42 @@ let currentSessionId=null,currentTaskId=null,currentEventSource=null,totalInputT
 let currentGroupId=null,currentGroup=null;
 let groupMap={};
 let _shareMode=false,_shareExporting=false;
-let allSessions=[],agentMap={},modelMap={},modelList=[];
+let allSessions=[],agentMap={},modelMap={},modelList=[],defaultModelId='';
 let userScrolledUp=false, hasNewContentSinceScroll=false;
 
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const ALLOWED_EXTS = new Set(['.txt','.md','.pdf','.xlsx','.xls','.docx','.doc']);
+let _toastTimer = null;
+
+function showToast(message, type){
+  let el = document.getElementById('appToast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'appToast';
+    el.className = 'app-toast';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    document.body.appendChild(el);
+  }
+  el.textContent = message || '';
+  el.className = 'app-toast' + (type === 'error' ? ' is-error' : '');
+  el.hidden = false;
+  clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(function(){ el.hidden = true; }, 2500);
+}
+
+function _announceRunStatus(text){
+  let el = document.getElementById('runStatusLive');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'runStatusLive';
+    el.className = 'sr-only';
+    el.setAttribute('aria-live', 'polite');
+    document.body.appendChild(el);
+  }
+  el.textContent = '';
+  requestAnimationFrame(function(){ el.textContent = text || ''; });
+}
 const STREAM_RENDER_INTERVAL_MS = 60;
 const DATA_PATH_RE = /data[/\\](?:[^/\\\s`'"<>|]+[/\\])+[^/\\\s`'"<>|]+[/\\]?/gi;
 const TITLE_GENERATE_MAX_USER_MSGS = 3;
@@ -115,11 +146,12 @@ function _msgIdentityHtmlFor(identity){
   '</div>';
 }
 
-function _appendSpeakerBubble(identity, md, messageId){
+function _appendSpeakerBubble(identity, md, messageId, taskId){
   const colorStyle = identity.color ? ' style="--member-color:' + identity.color + '"' : '';
   const idAttr = messageId ? ' data-message-id="' + escapeHtml(String(messageId)) + '"' : '';
+  const taskAttr = taskId ? ' data-task-id="' + escapeHtml(String(taskId)) + '"' : '';
   const node = _appendShareRow(
-    '<div class="msg assistant member"' + colorStyle + idAttr + '>' +
+    '<div class="msg assistant member"' + colorStyle + idAttr + taskAttr + '>' +
       _msgIdentityHtmlFor(identity) +
       '<div class="msg-bubble">' + renderMarkdown(md) + '</div>' +
       _msgCopyBtnHtml(true) +
@@ -127,6 +159,8 @@ function _appendSpeakerBubble(identity, md, messageId){
   );
   _setMsgCopyText(node, md);
   if (messageId) node.dataset.messageId = String(messageId);
+  if (taskId) node.dataset.taskId = String(taskId);
+  if (window.MdCharts) window.MdCharts.enhance(node.querySelector('.msg-bubble') || node);
   return node;
 }
 
@@ -178,12 +212,17 @@ function _msgCopyBtnHtml(withShare, withUserExtras){
       '</button>'
     : '';
   const fork = withShare
-    ? '<button type="button" class="btn-fork-msg" title="分叉为新会话" aria-label="分叉">' +
+    ? '<button type="button" class="btn-fork-msg" title="从此处开新会话" aria-label="从此处开新会话">' +
         '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><path d="M12 8v2a4 4 0 0 1-4 4H8"/><path d="M12 10a4 4 0 0 0 4 4h0"/><path d="M8 16v2"/><path d="M16 16v2"/></svg>' +
       '</button>'
     : '';
+  const download = withShare
+    ? '<button type="button" class="btn-download-log" title="下载本轮执行日志" aria-label="下载本轮执行日志">' +
+        '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v9.6"/><path d="M7.4 8.6 12 13.2l4.6-4.6"/><path d="M4.6 15.2v2.3A2.5 2.5 0 0 0 7.1 20h9.8a2.5 2.5 0 0 0 2.5-2.5v-2.3"/></svg>' +
+      '</button>'
+    : '';
   const userExtras = withUserExtras
-    ? '<button type="button" class="btn-edit-msg" title="编辑并重跑" aria-label="编辑">' +
+    ? '<button type="button" class="btn-edit-msg" title="编辑并重跑" aria-label="编辑并重跑">' +
         '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>' +
       '</button>'
     : '';
@@ -191,12 +230,12 @@ function _msgCopyBtnHtml(withShare, withUserExtras){
     '<button type="button" class="btn-copy-msg" title="复制" aria-label="复制">' +
       '<svg class="icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>' +
       '<svg class="icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>' +
-    '</button>' + userExtras + fork + share + '</div>';
+    '</button>' + download + userExtras + fork + share + '</div>';
 }
 
 function _shareCheckHtml(){
   return '<label class="share-check">' +
-    '<input type="checkbox" class="share-check-input" aria-label="选择这条对话">' +
+    '<input type="checkbox" class="share-check-input" aria-label="选择这条消息">' +
     '<span class="share-check-dot" aria-hidden="true"></span>' +
   '</label>';
 }
@@ -252,6 +291,89 @@ async function copyMessage(btn){
   }, 1500);
 }
 
+/* ---- 下载本次对话的执行日志（trace_log 导出） ---- */
+
+function _flashActionBtn(btn, text, ms){
+  if (!btn) return;
+  const prevTitle = btn.dataset.defaultTitle || btn.title;
+  const prevAria = btn.dataset.defaultAria || btn.getAttribute('aria-label') || '';
+  btn.dataset.defaultTitle = prevTitle;
+  btn.dataset.defaultAria = prevAria;
+  clearTimeout(btn._flashTimer);
+  btn.title = text;
+  btn.setAttribute('aria-label', text);
+  btn._flashTimer = setTimeout(function(){
+    btn.title = prevTitle;
+    btn.setAttribute('aria-label', prevAria);
+  }, ms || 1800);
+}
+
+function _filenameFromDisposition(header){
+  const raw = String(header || '');
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(raw);
+  if (star) {
+    try { return decodeURIComponent(star[1].trim()); } catch (_) { return star[1].trim(); }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(raw);
+  return plain ? plain[1].trim() : '';
+}
+
+async function downloadTraceLog(btn){
+  const msg = btn && btn.closest ? btn.closest('.msg') : null;
+  const taskId = (msg && msg.dataset.taskId) || '';
+  const sid = currentSessionId || (msg && msg.dataset.sessionId) || '';
+  if (!sid) {
+    _flashActionBtn(btn, '暂无会话');
+    return;
+  }
+  if (btn && btn.dataset.busy === '1') return;
+  if (btn) {
+    btn.dataset.busy = '1';
+    btn.disabled = true;
+    btn.classList.add('is-downloading');
+  }
+  try {
+    const params = new URLSearchParams({ session_id: sid });
+    if (taskId) params.set('task_id', taskId);
+    const res = await fetch('/api/observability/export/traces?' + params.toString());
+    if (!res.ok) {
+      let detail = taskId ? '该轮任务暂无执行日志' : '该会话暂无执行日志';
+      try {
+        const data = await res.json();
+        if (data && typeof data.detail === 'string') detail = data.detail;
+      } catch (_) {}
+      _flashActionBtn(btn, detail);
+      return;
+    }
+    const blob = await res.blob();
+    let filename = _filenameFromDisposition(res.headers.get('Content-Disposition'));
+    if (!filename) {
+      const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 15);
+      filename = 'trace_' + sid.slice(0, 48)
+        + (taskId ? '_' + taskId.slice(0, 32) : '')
+        + '_' + stamp + '.json';
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 1500);
+    _flashActionBtn(btn, taskId ? '已下载本轮日志' : '该条无任务记录，已导出整段会话');
+  } catch (e) {
+    _flashActionBtn(btn, '下载失败');
+  } finally {
+    if (btn) {
+      btn.dataset.busy = '';
+      btn.disabled = false;
+      btn.classList.remove('is-downloading');
+    }
+  }
+}
+
 function _shareRows(){
   return Array.from(document.querySelectorAll('#messages .msg-row'));
 }
@@ -291,6 +413,7 @@ function enterShareMode(msg){
     }
   }
   _shareMode = true;
+  _setGroupMembersOpen(false);
   const main = document.querySelector('.main');
   if (main) main.classList.add('share-mode');
   const messages = document.getElementById('messages');
@@ -428,6 +551,8 @@ async function _buildShareSheet(){
         el.remove();
       });
       bubbleClone.querySelectorAll('button').forEach(function(el){ el.remove(); });
+      // 图表是 SVG/canvas，克隆拿不到渲染结果，按索引换成原图的 PNG
+      await _replaceChartsWithImages(bubble, bubbleClone);
       const imgs = Array.from(bubbleClone.querySelectorAll('img'));
       for (const img of imgs) {
         const src = img.getAttribute('src') || '';
@@ -442,9 +567,55 @@ async function _buildShareSheet(){
   return sheet;
 }
 
+// 导出前把图表按索引替换成静态 PNG（ECharts 的 SVG/canvas 无法直接克隆）
+async function _replaceChartsWithImages(sourceBubble, cloneBubble){
+  if (!sourceBubble || !cloneBubble) return;
+  const srcCharts = Array.from(sourceBubble.querySelectorAll('.md-chart'));
+  const cloneCharts = Array.from(cloneBubble.querySelectorAll('.md-chart'));
+  if (!cloneCharts.length) return;
+  for (let i = 0; i < cloneCharts.length; i++){
+    const cloneEl = cloneCharts[i];
+    const srcEl = srcCharts[i];
+    let dataUrl = '';
+    try {
+      dataUrl = (srcEl && window.MdCharts)
+        ? await window.MdCharts.chartToDataUrl(srcEl)
+        : '';
+    } catch (_) {
+      dataUrl = '';
+    }
+    const canvas = cloneEl.querySelector('.md-chart-canvas');
+    const titleEl = cloneEl.querySelector('.md-chart-title');
+    if (dataUrl) {
+      const img = document.createElement('img');
+      img.src = dataUrl;
+      img.className = 'md-chart-export-img';
+      img.alt = titleEl ? titleEl.textContent : '图表';
+      if (canvas) canvas.replaceWith(img); else cloneEl.appendChild(img);
+    } else {
+      const tip = document.createElement('div');
+      tip.className = 'md-chart-error';
+      tip.textContent = '图表未能导出';
+      if (canvas) canvas.replaceWith(tip); else cloneEl.appendChild(tip);
+    }
+  }
+}
+
+async function _waitForImages(root){
+  if (!root) return;
+  const images = Array.from(root.querySelectorAll('img'));
+  await Promise.all(images.map(function(img){
+    if (img.complete) return Promise.resolve();
+    return new Promise(function(resolve){
+      img.addEventListener('load', resolve, { once: true });
+      img.addEventListener('error', resolve, { once: true });
+    });
+  }));
+}
+
 async function _downloadShareImage(sheet){
   if (!window.html2canvas) {
-    alert('图片导出组件未加载，请刷新后重试');
+    showToast('图片导出组件未加载，请刷新后重试', 'error');
     return;
   }
   await new Promise(function(resolve){
@@ -460,7 +631,7 @@ async function _downloadShareImage(sheet){
     scale = Math.floor(scale * 100) / 100;
   }
   if (scale < 1) {
-    alert('选中的对话太长，无法生成图片。请少选几条后再试。');
+    showToast('选中的消息太长，无法生成图片。请少选几条后再试。', 'error');
     return;
   }
   const canvas = await window.html2canvas(sheet, {
@@ -476,7 +647,7 @@ async function _downloadShareImage(sheet){
 
 async function _downloadSharePdf(sheet){
   if (!window.html2pdf) {
-    alert('PDF 导出组件未加载，请刷新后重试');
+    showToast('PDF 导出组件未加载，请刷新后重试', 'error');
     return;
   }
   const worker = window.html2pdf().set({
@@ -498,7 +669,7 @@ async function _exportShare(kind){
   try {
     sheet = await _buildShareSheet();
     if (!sheet.firstElementChild) {
-      alert('请至少选择一条对话');
+      showToast('请至少选择一条消息', 'error');
       return;
     }
     const host = document.createElement('div');
@@ -512,7 +683,7 @@ async function _exportShare(kind){
     else await _downloadShareImage(sheet);
   } catch (err) {
     console.error(err);
-    alert('导出失败。对话太长或包含无法绘制的内容时，请少选几条后再试。');
+    showToast('导出失败。内容太长或无法绘制时，请少选几条后再试。', 'error');
   } finally {
     if (sheet) {
       const host = sheet.parentNode;
@@ -661,7 +832,12 @@ function _normalizeRendererArgs(args){
 }
 
 function _renderAssistantText(bodyEl, text){
+  // 整体重渲染前释放旧图表实例，避免流式刷新时 ECharts 泄漏
+  if (window.MdCharts && bodyEl) window.MdCharts.dispose(bodyEl);
   bodyEl.innerHTML = renderMarkdown(text);
+  // 内容里已经没有图表时，撤销占满宽度的 class
+  const msgEl = bodyEl && bodyEl.closest ? bodyEl.closest('.msg') : null;
+  if (msgEl && !bodyEl.querySelector('.md-chart')) msgEl.classList.remove('has-chart');
 }
 
 function _scheduleAssistantRender(s, bodyEl){
@@ -684,6 +860,8 @@ function _finalizeAssistantRender(s){
   const b = s.replyBlock;
   if (!b) return;
   _flushAssistantRender(s, b.bodyEl);
+  // 流式结束后才真正建图，中途只显示骨架
+  if (window.MdCharts) window.MdCharts.enhance(b.bodyEl);
 }
 
 function _resetStreamRenderState(s){
@@ -702,14 +880,21 @@ function _createStreamState(replyBlock){
     thinkStepSeq: 0,
     thinkLive: true,
     renderTimer: null,
+    lastTextStep: null,
     memberStates: Object.create(null),
   };
 }
 
 function renderMarkdown(t){
   const src = String(t || '');
+  // 先把 ```chart 图表块抽成占位符，剩下的才算 Markdown
+  const charts = window.MdCharts ? window.MdCharts.extract(src) : null;
+  const mdSrc = charts ? charts.text : src;
   if (!window.marked || !window.DOMPurify) {
-    return linkifyDataPaths(escapeHtml(src).replace(/\n/g, '<br>'));
+    const plain = linkifyDataPaths(escapeHtml(mdSrc).replace(/\n/g, '<br>'));
+    return charts && charts.blocks.length
+      ? window.MdCharts.substitute(plain, charts.blocks)
+      : plain;
   }
   try {
     marked.setOptions({ gfm: true, breaks: false, headerIds: false, mangle: false });
@@ -726,11 +911,17 @@ function renderMarkdown(t){
       const tAttr = title ? ` title="${escapeHtml(title)}"` : '';
       return `<img src="${safe}" alt="${escapeHtml(text || '')}" loading="lazy"${tAttr}>`;
     };
-    const raw = marked.parse(src, { renderer });
-    const clean = DOMPurify.sanitize(raw, { USE_PROFILES: { html: true } });
+    const raw = marked.parse(mdSrc, { renderer });
+    const withCharts = charts && charts.blocks.length
+      ? window.MdCharts.substitute(raw, charts.blocks)
+      : raw;
+    const clean = DOMPurify.sanitize(withCharts, { USE_PROFILES: { html: true } });
     return linkifyDataPaths(clean);
   } catch (_) {
-    return linkifyDataPaths(escapeHtml(src).replace(/\n/g, '<br>'));
+    const plain = linkifyDataPaths(escapeHtml(mdSrc).replace(/\n/g, '<br>'));
+    return charts && charts.blocks.length
+      ? window.MdCharts.substitute(plain, charts.blocks)
+      : plain;
   }
 }
 
@@ -760,6 +951,7 @@ async function loadAgents(){
     Object.keys(agentMap).forEach(k => { delete agentMap[k]; });
     agents.forEach((a) => { agentMap[a.id] = a; });
     renderComposerAgents();
+    renderGroupMembers();
     return agents;
   } catch(e) {
     console.error('loadAgents', e);
@@ -792,7 +984,135 @@ function _effectiveModelLabel(){
   return _agentBoundModelLabel(agent);
 }
 
+function _groupHostModelLabel(group){
+  const configuredId = String((group && group.host_model_id) || '').trim();
+  const fallbackId = defaultModelId || ((modelList[0] && modelList[0].id) || '');
+  const effectiveId = configuredId || fallbackId;
+  if (!effectiveId) return '未配置';
+  return _modelDisplayName(effectiveId) || effectiveId;
+}
+
+function _groupMemberParticipants(){
+  if (!currentGroup) return [];
+  const participants = [{
+    id: 'host',
+    name: String(currentGroup.host_name || '').trim() || '主持人',
+    avatar: _groupAvatarSrc(currentGroup),
+    fallback: DEFAULT_GROUP_AVATAR,
+    isHost: true,
+    missing: false,
+  }];
+  const seen = new Set();
+  const memberIds = Array.isArray(currentGroup.member_agent_ids)
+    ? currentGroup.member_agent_ids
+    : [];
+  memberIds.forEach(rawId => {
+    const id = String(rawId || '').trim();
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    const agent = agentMap[id];
+    if (agent) {
+      participants.push({
+        id,
+        name: String(agent.name || '').trim() || '未命名成员',
+        avatar: _agentAvatarSrc(agent),
+        fallback: DEFAULT_AGENT_AVATAR,
+        isHost: false,
+        missing: false,
+      });
+      return;
+    }
+    participants.push({
+      id,
+      name: '成员已删除',
+      avatar: DEFAULT_AGENT_AVATAR,
+      fallback: DEFAULT_AGENT_AVATAR,
+      isHost: false,
+      missing: true,
+    });
+  });
+  return participants;
+}
+
+function _setGroupMembersOpen(open, restoreFocus){
+  const toggle = document.getElementById('groupMembersToggle');
+  const panel = document.getElementById('groupMembersPanel');
+  const canOpen = !!(open && currentGroupId && currentGroup);
+  if (panel) panel.hidden = !canOpen;
+  if (toggle) toggle.setAttribute('aria-expanded', canOpen ? 'true' : 'false');
+  if (!canOpen && restoreFocus && toggle) toggle.focus();
+}
+
+function renderGroupMembers(){
+  const root = document.getElementById('groupMembers');
+  const toggle = document.getElementById('groupMembersToggle');
+  const avatarStack = document.getElementById('groupMemberAvatarStack');
+  const countEl = document.getElementById('groupMemberCount');
+  const panelCountEl = document.getElementById('groupMembersPanelCount');
+  const list = document.getElementById('groupMembersList');
+  if (!root || !toggle || !avatarStack || !countEl || !panelCountEl || !list) return;
+
+  if (!currentGroupId || !currentGroup) {
+    root.hidden = true;
+    _setGroupMembersOpen(false);
+    avatarStack.innerHTML = '';
+    list.innerHTML = '';
+    return;
+  }
+
+  const participants = _groupMemberParticipants();
+  const count = participants.length;
+  root.hidden = false;
+  countEl.textContent = String(count);
+  panelCountEl.textContent = count + ' 人';
+  toggle.setAttribute('aria-label', '查看群成员，共 ' + count + ' 人');
+  toggle.title = '查看群成员';
+
+  const visible = participants.slice(0, 3);
+  avatarStack.innerHTML = visible.map(p =>
+    '<img class="group-member-avatar" src="' + escapeHtml(p.avatar) + '" alt="" ' +
+      'onerror="this.onerror=null;this.src=\'' + p.fallback + '\'">'
+  ).join('') + (count > visible.length
+    ? '<span class="group-member-avatar group-member-overflow">+' + (count - visible.length) + '</span>'
+    : '');
+
+  list.innerHTML = participants.map(p =>
+    '<div class="group-member-row' + (p.missing ? ' is-missing' : '') + '">' +
+      '<img class="group-member-row-avatar" src="' + escapeHtml(p.avatar) + '" alt="" ' +
+        'onerror="this.onerror=null;this.src=\'' + p.fallback + '\'">' +
+      '<span class="group-member-row-name">' + escapeHtml(p.name) + '</span>' +
+      (p.isHost ? '<span class="group-member-host-badge">主持人</span>' : '') +
+    '</div>'
+  ).join('');
+}
+
+function _initGroupMembers(){
+  const toggle = document.getElementById('groupMembersToggle');
+  const panel = document.getElementById('groupMembersPanel');
+  if (!toggle || !panel) return;
+  toggle.addEventListener('click', function(e){
+    e.stopPropagation();
+    _setGroupMembersOpen(panel.hidden);
+  });
+  document.addEventListener('click', function(e){
+    if (panel.hidden) return;
+    if (toggle.contains(e.target) || panel.contains(e.target)) return;
+    _setGroupMembersOpen(false);
+  });
+  document.addEventListener('keydown', function(e){
+    if (e.key !== 'Escape' || panel.hidden) return;
+    e.preventDefault();
+    _setGroupMembersOpen(false, true);
+  });
+}
+
 function _refreshAgentModelUI(){
+  if (currentGroupId && currentGroup) {
+    const modelEl = document.getElementById('centerModelName');
+    if (modelEl) modelEl.textContent = _groupHostModelLabel(currentGroup);
+    renderGroupMembers();
+    return;
+  }
   const agent = currentAgentId ? agentMap[currentAgentId] : null;
   if (!agent) return;
 
@@ -804,6 +1124,7 @@ function _refreshAgentModelUI(){
     nameEl.textContent = agent.name;
   }
   if (modelEl) modelEl.textContent = _effectiveModelLabel();
+  renderGroupMembers();
 }
 
 async function _initGroupMode(groupId){
@@ -814,13 +1135,15 @@ async function _initGroupMode(groupId){
     currentGroup = g;
     currentGroupId = g.id;
     currentAgentId = null;
+    _setGroupMembersOpen(false);
     const header = document.getElementById('centerHeader');
     const nameEl = document.getElementById('centerAgentName');
     const modelEl = document.getElementById('centerModelName');
     if (header) header.style.display = '';
     if (nameEl) nameEl.textContent = '群聊 · ' + (g.name || '');
-    if (modelEl) modelEl.textContent = '主持人 ' + (g.host_name || '主持人');
+    if (modelEl) modelEl.textContent = _groupHostModelLabel(g);
     renderComposerAgents();
+    renderGroupMembers();
     return true;
   } catch (e) {
     console.error('initGroupMode', e);
@@ -837,7 +1160,7 @@ async function selectGroup(id){
   const ok = await _initGroupMode(id);
   if (!ok) return;
   currentSessionId = null;
-  document.getElementById('messages').innerHTML = _welcomeHtml();
+  _renderWelcome();
   resetUsageStats();
   setUserMsgCount(0);
   renderComposerAgents();
@@ -847,6 +1170,7 @@ async function selectGroup(id){
 function _exitGroupMode(){
   currentGroupId = null;
   currentGroup = null;
+  renderGroupMembers();
   renderComposerAgents();
   _refreshAgentModelUI();
   loadSessions();
@@ -865,7 +1189,7 @@ function selectAgent(id, silent){
   if (!silent) {
     exitShareMode();
     currentSessionId = null;
-    document.getElementById('messages').innerHTML = _welcomeHtml();
+    _renderWelcome();
     resetUsageStats();
     setUserMsgCount(0);
   }
@@ -999,6 +1323,7 @@ async function loadModels(){
   try {
     const data = await fetch('/api/settings/models').then(r => r.json());
     modelList = data.list || [];
+    defaultModelId = data.default || '';
     Object.keys(modelMap).forEach(k => { delete modelMap[k]; });
     modelList.forEach(m => { modelMap[m.id] = m; });
     _refreshAgentModelUI();
@@ -1006,6 +1331,7 @@ async function loadModels(){
   } catch(e) {
     console.error('loadModels', e);
     modelList = [];
+    defaultModelId = '';
     return [];
   }
 }
@@ -1090,14 +1416,21 @@ function _renderSessionRow(s){
     : (naming ? '<span class="running-spinner title-spinner" aria-hidden="true"></span>' : '');
   const title = _titleOverrides[s.id] || s.title || '未命名';
   const safeTitle = escapeHtml(title).replace(/"/g, '&quot;');
-  const time = _formatSessionTime(s.created_at);
-  return `<div class="session-row${active}${runningCls}" data-sid="${s.id}" role="button" tabindex="0" onclick="loadSession('${s.id}')" title="${safeTitle}">
+  const time = _formatSessionTime(s.updated_at || s.created_at);
+  return `<div class="session-row${active}${runningCls}" data-sid="${s.id}" role="button" tabindex="0" onclick="loadSession('${s.id}')" onkeydown="handleSessionRowKey(event, '${s.id}')" title="${safeTitle}">
     <div class="sess-title">${spinner}<span class="sess-title-text">${escapeHtml(title)}</span></div>
     <span class="sess-meta">${escapeHtml(time)}</span>
     <button type="button" class="btn-del" onclick="event.stopPropagation();deleteSession('${s.id}')" aria-label="删除会话" title="删除">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
     </button>
   </div>`;
+}
+
+function handleSessionRowKey(event, sid){
+  if (!event || (event.key !== 'Enter' && event.key !== ' ')) return;
+  if (event.target && event.target.closest && event.target.closest('.btn-del')) return;
+  event.preventDefault();
+  loadSession(sid);
 }
 
 async function loadSessions(){
@@ -1124,7 +1457,7 @@ async function loadSessions(){
   let html = '';
   let lastGroup = null;
   filtered.forEach(s => {
-    const group = _sessionGroupKey(s.created_at);
+    const group = _sessionGroupKey(s.updated_at || s.created_at);
     if (group !== lastGroup) {
       html += '<div class="history-group-label">' + _SESSION_GROUP_LABELS[group] + '</div>';
       lastGroup = group;
@@ -1262,6 +1595,7 @@ function _activateSentSession(sessionId, previewText){
     return;
   }
   const title = (previewText || '').trim().slice(0, 50) || '未命名';
+  const now = new Date().toISOString();
   _ensureSessionRow({
     id: sessionId,
     agent_id: currentAgentId,
@@ -1270,7 +1604,8 @@ function _activateSentSession(sessionId, previewText){
     title: title,
     status: 'running',
     current_task_id: currentTaskId,
-    created_at: new Date().toISOString(),
+    created_at: now,
+    updated_at: now,
     context_mode: currentContextMode,
   });
   _setActiveSession(sessionId);
@@ -1346,6 +1681,7 @@ async function loadSession(sid){
   currentSessionId = sid;
   _setActiveSession(sid);
   _showSpinner('messages', '加载会话中...');
+  if (window.MdCharts) window.MdCharts.disposeDetached();
 
   // 检查是否是运行中的会话
   const sessionData = allSessions.find(s => s.id === sid);
@@ -1358,6 +1694,7 @@ async function loadSession(sid){
   }
   if (sessionData) _syncCollaborationMode(sessionData.collaboration_mode);
   if (sessionData && sessionData.status === 'running' && sessionData.current_task_id) {
+    await _loadSessionPlanState(sid);
     await reconnectToTask(sid, sessionData.current_task_id);
     return;
   }
@@ -1370,21 +1707,22 @@ async function loadSession(sid){
     }
     const c = document.getElementById('messages');
     c.innerHTML = '';
+    if (window.MdCharts) window.MdCharts.disposeDetached();
     (data.messages || []).forEach(m => {
       if (m.role === 'user') {
-        appendUserMsg(m.content, m.id);
+        appendUserMsg(m.content, m.id, m.task_id);
       } else if (m.role === 'assistant') {
         if (m.speaker && m.speaker !== 'host') {
           _appendSpeakerBubble(_identityFor({
             speaker: m.speaker,
             speaker_name: m.speaker_name,
-          }), m.content, m.id);
+          }), m.content, m.id, m.task_id);
         } else if (m.speaker === 'host') {
           const identity = _identityFor({speaker: 'host', speaker_name: m.speaker_name || '主持人'});
           identity.color = '#1a73e8';
-          _appendSpeakerBubble(identity, m.content, m.id);
+          _appendSpeakerBubble(identity, m.content, m.id, m.task_id);
         } else {
-          appendAssistantMsg(m.content, m.id);
+          appendAssistantMsg(m.content, m.id, m.task_id);
         }
       }
     });
@@ -1396,6 +1734,7 @@ async function loadSession(sid){
     } else if (currentGroupId) {
       _exitGroupMode();
     }
+    await _loadSessionPlanState(sid);
     currentContextMode = sess.context_mode === 'full' ? 'full' : 'chat';
     updateContextModeChip();
     _syncCollaborationMode(sess.collaboration_mode);
@@ -1417,7 +1756,7 @@ async function deleteSession(sid){
   if (currentSessionId === sid) {
     exitShareMode();
     currentSessionId = null;
-    document.getElementById('messages').innerHTML = _welcomeHtml();
+    _renderWelcome();
     resetUsageStats();
     setUserMsgCount(0);
     _syncCollaborationMode('agent');
@@ -1432,7 +1771,7 @@ function newSession(){
   currentContextMode = 'chat';
   updateContextModeChip();
   _syncCollaborationMode('agent');
-  document.getElementById('messages').innerHTML = _welcomeHtml();
+  _renderWelcome();
   resetUsageStats();
   setUserMsgCount(0);
   setRunning(false);
@@ -1471,17 +1810,18 @@ function _validateAndSetFile(file){
   if (!file) return false;
   const ext = _fileExt(file.name);
   if (!ALLOWED_EXTS.has(ext)){
-    alert('不支持的文件类型，仅支持 txt/md/pdf/xlsx/xls/docx/doc');
+    showToast('不支持的文件类型，仅支持 txt/md/pdf/xlsx/xls/docx/doc', 'error');
     return false;
   }
   if (file.size > MAX_UPLOAD_BYTES){
-    alert('文件过大，最大支持 100MB');
+    showToast('文件过大，最大支持 100MB', 'error');
     return false;
   }
   currentFile = file;
   const chip = document.getElementById('fileNameChip');
   const attachments = document.getElementById('composerAttachments');
-  if (chip) chip.textContent = file.name + ' (' + Math.ceil(file.size/1024) + 'KB)';
+  const sizeLabel = _formatSize(file.size);
+  if (chip) chip.textContent = sizeLabel ? (file.name + ' (' + sizeLabel + ')') : file.name;
   if (attachments) attachments.hidden = false;
   return true;
 }
@@ -1502,11 +1842,12 @@ function clearFile(){
   if (attachments) attachments.hidden = true;
 }
 
-function appendUserMsg(text, messageId){
+function appendUserMsg(text, messageId, taskId){
   const w = document.getElementById('welcome'); if (w) w.remove();
   const idAttr = messageId ? ' data-message-id="' + escapeHtml(String(messageId)) + '"' : '';
+  const taskAttr = taskId ? ' data-task-id="' + escapeHtml(String(taskId)) + '"' : '';
   const node = _appendShareRow(
-    '<div class="msg user"' + idAttr + '>' +
+    '<div class="msg user"' + idAttr + taskAttr + '>' +
       _msgIdentityHtml('user') +
       '<div class="msg-bubble">' + linkifyDataPaths(escapeHtml(text)) + '</div>' +
       _msgCopyBtnHtml(false, true) +
@@ -1514,6 +1855,7 @@ function appendUserMsg(text, messageId){
   );
   _setMsgCopyText(node, text);
   if (messageId) node.dataset.messageId = String(messageId);
+  if (taskId) node.dataset.taskId = String(taskId);
   return node;
 }
 
@@ -1525,10 +1867,11 @@ function updateUserMsgBubble(node, text){
   _setMsgCopyText(node, text);
 }
 
-function appendAssistantMsg(md, messageId){
+function appendAssistantMsg(md, messageId, taskId){
   const idAttr = messageId ? ' data-message-id="' + escapeHtml(String(messageId)) + '"' : '';
+  const taskAttr = taskId ? ' data-task-id="' + escapeHtml(String(taskId)) + '"' : '';
   const node = _appendShareRow(
-    '<div class="msg assistant"' + idAttr + '>' +
+    '<div class="msg assistant"' + idAttr + taskAttr + '>' +
       _msgIdentityHtml('assistant') +
       '<div class="msg-bubble">' + renderMarkdown(md) + '</div>' +
       _msgCopyBtnHtml(true) +
@@ -1536,10 +1879,12 @@ function appendAssistantMsg(md, messageId){
   );
   _setMsgCopyText(node, md);
   if (messageId) node.dataset.messageId = String(messageId);
+  if (taskId) node.dataset.taskId = String(taskId);
+  if (window.MdCharts) window.MdCharts.enhance(node.querySelector('.msg-bubble') || node);
   return node;
 }
 
-function _createReplyBlock(identity){
+function _createReplyBlock(identity, taskId){
   const isMember = !!identity;
   const meta = isMember ? _msgIdentityHtmlFor(identity) : _msgIdentityHtml('assistant');
   const colorStyle = isMember && identity.color
@@ -1570,6 +1915,8 @@ function _createReplyBlock(identity){
     '</div></div>';
   document.getElementById('messages').appendChild(row);
   const container = row.querySelector('.msg');
+  const tid = taskId === undefined ? currentTaskId : taskId;
+  if (tid) container.dataset.taskId = String(tid);
   return {
     container,
     bodyEl: container.querySelector('.bubble-content'),
@@ -1651,7 +1998,7 @@ function _summarizeToolInput(toolName, rawInput){
   } else if (name === 'read_file' || name === 'write_file' || name === 'list_files') {
     summary = _pickInputField(obj, ['path', 'file_path', 'directory', 'value']);
   } else if (name === 'search_text') {
-    summary = _pickInputField(obj, ['query', 'pattern', 'path', 'value']);
+    summary = _pickInputField(obj, ['queries', 'query', 'path', 'value']);
   } else if (name === 'propose_plan') {
     summary = _pickInputField(obj, ['overview', 'title', 'path', 'value']);
   } else {
@@ -1761,8 +2108,14 @@ function _sumThinkDuration(steps){
   return total;
 }
 
-function _findRunningStep(steps, toolName){
+function _findRunningStep(steps, toolName, delegateId){
   const list = steps || [];
+  if (delegateId) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const s = list[i];
+      if (s.status === 'running' && s.delegateId === delegateId) return s;
+    }
+  }
   for (let i = list.length - 1; i >= 0; i--) {
     const s = list[i];
     if (s.status === 'running' && (!toolName || s.tool === toolName)) return s;
@@ -1855,7 +2208,7 @@ function _startThinkStep(block, s, opts){
 
 function _finishThinkStep(block, s, opts){
   opts = opts || {};
-  const step = _findRunningStep(s.thinkSteps, opts.tool);
+  const step = _findRunningStep(s.thinkSteps, opts.tool, opts.delegateId);
   if (!step) {
     // 兜底：没有 running 步时补一条已完成记录
     s.thinkStepSeq = (s.thinkStepSeq || 0) + 1;
@@ -1992,7 +2345,10 @@ function _collapseThink(block, thinkSteps){
 
 function showThinking(){
   removeThinking();
-  _append('<div id="thinking" class="thinking"><span></span><span></span><span></span></div>');
+  _append('<div id="thinking" class="thinking" role="status" aria-live="polite" aria-label="正在分析">' +
+    '<span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span>' +
+    '<span class="sr-only">正在分析…</span></div>');
+  _announceRunStatus('正在分析…');
 }
 
 function removeThinking(){ const el = document.getElementById('thinking'); if (el) el.remove(); }
@@ -2017,11 +2373,13 @@ function _syncCollaborationMode(mode){
 function updateCollabModeUI(){
   const running = _isRunning();
   const label = document.getElementById('collabModeLabel');
-  if (label) label.textContent = currentCollaborationMode === 'plan' ? '规划' : '执行';
+  if (label) label.textContent = currentCollaborationMode === 'plan' ? '先规划' : '直接执行';
   const trigger = document.getElementById('collabModeTrigger');
   if (trigger) trigger.disabled = running;
   document.querySelectorAll('#collabMode .collab-mode-option').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.mode === currentCollaborationMode);
+    const active = btn.dataset.mode === currentCollaborationMode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
   });
   if (running) closeCollabMenu();
   document.querySelectorAll('.plan-card-btn').forEach(btn => { btn.disabled = running; });
@@ -2091,6 +2449,7 @@ function finishStream(){
   _closeStreamConnection();
   setRunning(false);
   if (currentSessionId) _clearSessionRunning(currentSessionId);
+  _announceRunStatus('已完成');
 }
 
 function stopTask(){
@@ -2098,6 +2457,7 @@ function stopTask(){
   _closeStreamConnection();
   removeThinking(); setRunning(false);
   if (currentSessionId) _clearSessionRunning(currentSessionId);
+  _announceRunStatus('已停止');
 }
 
 /* ====== 共享 SSE 事件处理 ====== */
@@ -2121,6 +2481,12 @@ function _connectToStream(taskId, state){
   return es;
 }
 
+function _isDelegatedEvent(ev){
+  // depth >= 1 表示子Agent / 群成员内部事件；主引擎派发委派的
+  // tool_call/tool_result 只带 delegate_id、不带 depth，仍属主层。
+  return !!(ev && Number(ev.depth) > 0);
+}
+
 function _handleStreamEvent(ev, state){
   const { getState, setState } = state;
   const s = getState();
@@ -2129,6 +2495,7 @@ function _handleStreamEvent(ev, state){
   const _etype = String(ev.type || '');
   if (_etype === 'round_start'){
     removeThinking();
+    if (ev.planning) document.querySelectorAll('.plan-failure-card').forEach(node => node.remove());
     _appendRoundDivider(ev);
     return;
   }
@@ -2155,35 +2522,65 @@ function _handleStreamEvent(ev, state){
     removeThinking();
     const identity = _identityFor({speaker: 'host', speaker_name: ev.speaker_name || '主持人'});
     identity.color = '#1a73e8';
-    _appendSpeakerBubble(identity, ev.content || '');
+    _appendSpeakerBubble(identity, ev.content || '', null, currentTaskId);
     return;
   }
   // 成员事件：只在该 delegate_id 已有成员气泡时接管，避免影响单 Agent 的子 Agent 渲染
   const _ms = s.memberStates[ev.delegate_id];
   if (_ms){
-    if (_etype.endsWith('sub_text_delta')){
+    if (_etype === 'text_delta'){
       _handleMemberText(s, ev);
       return;
     }
-    if (_etype.endsWith('sub_tool_call')){
+    if (_etype === 'tool_call'){
       _handleMemberToolCall(s, ev);
       return;
     }
-    if (_etype.endsWith('sub_tool_result')){
+    if (_etype === 'tool_result'){
       _handleMemberToolResult(s, ev);
       return;
     }
-    if (_etype.endsWith('sub_slow_think') || _etype.endsWith('slow_think')){
+    if (_etype === 'slow_think'){
       _handleMemberSlowThink(s, ev);
       return;
     }
-    if (_etype === 'sub_error' || _etype.endsWith('sub_error')){
+    if (_etype === 'error'){
       _append('<div class="msg-error">' + escapeHtml(ev.message || '成员执行出错') + '</div>');
       return;
     }
-    if (_etype === 'sub_interrupted' || _etype.endsWith('sub_interrupted')){
+    if (_etype === 'interrupted'){
       return;
     }
+  }
+
+  // 子Agent 内部事件：工具步骤挂到委派节点下，文本/推理只进链路日志
+  if (_isDelegatedEvent(ev)){
+    if (_etype === 'tool_call'){
+      const b = _ensureBlock(s, setState);
+      const spin = b.bodyEl.querySelector('.thinking-inline');
+      if (spin) spin.remove();
+      const toolName = ev.tool || '';
+      _startSubThinkStep(b, s, {
+        tool: toolName,
+        inputSummary: _summarizeToolInput(toolName, ev.input),
+        delegateId: ev.delegate_id || null,
+      });
+    } else if (_etype === 'tool_result'){
+      const b = _ensureBlock(s, setState);
+      const toolName = ev.tool || '';
+      const output = ev.output != null ? String(ev.output) : '';
+      const isError = ev.is_error === true ||
+        /^(Tool error:|错误：|子任务执行错误:)/.test(output);
+      _finishSubThinkStep(b, s, {
+        tool: toolName,
+        detail: output,
+        durationMs: ev.duration_ms,
+        error: isError,
+        delegateId: ev.delegate_id || null,
+      });
+      _scheduleChatFileFocusRefresh();
+    }
+    return;
   }
 
   if (ev.type === 'text_delta'){
@@ -2215,10 +2612,11 @@ function _handleStreamEvent(ev, state){
       tool: toolName,
       label: label,
       inputSummary: toolName === 'Skill' ? '' : inputSummary,
+      delegateId: ev.delegate_id || null,
     });
   } else if (ev.type === 'tool_result'){
     const b = _ensureBlock(s, setState);
-    const toolName = (s.pendingTool && s.pendingTool.tool) || ev.tool || '';
+    const toolName = ev.tool || (s.pendingTool && s.pendingTool.tool) || '';
     const output = ev.output != null ? String(ev.output) : '';
     const isError = /^(Tool error:|错误：|子任务执行错误:)/.test(output) ||
       output.indexOf("Tool '") === 0;
@@ -2246,31 +2644,10 @@ function _handleStreamEvent(ev, state){
       detail: ev.content || '',
       kind: 'slow_think',
     });
-  } else if (ev.type === 'sub_tool_call' || (typeof ev.type === 'string' && /(?:^|_)sub_tool_call$/.test(ev.type))){
-    const b = _ensureBlock(s, setState);
-    const spin = b.bodyEl.querySelector('.thinking-inline');
-    if (spin) spin.remove();
-    const toolName = ev.tool || '';
-    _startSubThinkStep(b, s, {
-      tool: toolName,
-      inputSummary: _summarizeToolInput(toolName, ev.input),
-      delegateId: ev.delegate_id || null,
-    });
-  } else if (ev.type === 'sub_tool_result' || (typeof ev.type === 'string' && /(?:^|_)sub_tool_result$/.test(ev.type))){
-    const b = _ensureBlock(s, setState);
-    const toolName = ev.tool || '';
-    const output = ev.output != null ? String(ev.output) : '';
-    const isError = /^(Tool error:|错误：|子任务执行错误:)/.test(output);
-    _finishSubThinkStep(b, s, {
-      tool: toolName,
-      detail: output,
-      durationMs: ev.duration_ms,
-      error: isError,
-      delegateId: ev.delegate_id || null,
-    });
-    _scheduleChatFileFocusRefresh();
   } else if (ev.type === 'plan_ready'){
     _renderPlanCard(_ensureBlock(s, setState), ev);
+  } else if (ev.type === 'plan_progress'){
+    _updatePlanProgress(ev);
   } else if (ev.type === 'done'){
     _finalizeAssistantRender(s);
     const b = s.replyBlock;
@@ -2280,10 +2657,12 @@ function _handleStreamEvent(ev, state){
       s.thinkLive = false;
       _collapseThink(b, s.thinkSteps);
       if (ev.message_id) b.container.dataset.messageId = String(ev.message_id);
+      if (ev.task_id) b.container.dataset.taskId = String(ev.task_id);
     } else { removeThinking(); }
     totalInputTokens += (ev.usage?.input_tokens || 0);
     totalOutputTokens += (ev.usage?.output_tokens || 0);
     updateStats(); finishStream();
+    void _loadSessionPlanState(currentSessionId);
     maybeGenerateSessionTitle(currentSessionId);
     _scheduleChatFileFocusRefresh();
   } else if (ev.type === 'interrupted'){
@@ -2294,6 +2673,7 @@ function _handleStreamEvent(ev, state){
     s.thinkLive = false;
     if (b) _collapseThink(b, s.thinkSteps);
     finishStream();
+    void _loadSessionPlanState(currentSessionId);
   } else if (ev.type === 'error'){
     _finalizeAssistantRender(s);
     removeThinking();
@@ -2301,10 +2681,13 @@ function _handleStreamEvent(ev, state){
     s.thinkLive = false;
     if (b) _collapseThink(b, s.thinkSteps);
     // 显示错误信息
-    const errorEl = _append('<div class="stream-error msg-error">' + escapeHtml(ev.message || '执行出错') + '</div>');
+    const errorEl = ev.code === 'plan_generation_failed'
+      ? _renderPlanGenerationFailure(ev)
+      : _append('<div class="stream-error msg-error">' + escapeHtml(ev.message || '执行出错') + '</div>');
     // 显示重试按钮（群聊会话不支持重试）
     if (!currentGroupId) _showRetryButton(b, errorEl);
     finishStream();
+    void _loadSessionPlanState(currentSessionId);
   }
 }
 
@@ -2320,13 +2703,32 @@ function _startMemberBubble(s, ev){
   scrollToBottom();
 }
 
+function _appendMemberText(ms, ev){
+  const content = String(ev.content || '');
+  if (!content) return;
+  const rawStep = ev.step == null || ev.step === '' ? null : Number(ev.step);
+  const step = Number.isInteger(rawStep) ? rawStep : null;
+  if (
+    ms.aText &&
+    step !== null &&
+    ms.lastTextStep !== null &&
+    step !== ms.lastTextStep
+  ){
+    if (!/\n\n$/.test(ms.aText)) {
+      ms.aText = ms.aText.replace(/\n+$/, '') + '\n\n';
+    }
+  }
+  ms.aText += content;
+  if (step !== null) ms.lastTextStep = step;
+}
+
 function _handleMemberText(s, ev){
   const ms = s.memberStates[ev.delegate_id];
   if (!ms || !ms.replyBlock) return;
   const b = ms.replyBlock;
   const spin = b.bodyEl.querySelector('.thinking-inline');
   if (spin) spin.remove();
-  ms.aText += (ev.content || '');
+  _appendMemberText(ms, ev);
   _setMsgCopyText(b.container, ms.aText);
   _scheduleAssistantRender(ms, b.bodyEl);
   if (userScrolledUp) {
@@ -2402,17 +2804,104 @@ function _endMemberBubble(s, ev){
   }
 }
 
+function _planStatusLabel(status){
+  const labels = {
+    pending_approval: '等待批准',
+    running: '执行中',
+    completed: '已完成',
+    failed: '执行失败',
+    interrupted: '已中断',
+    cancelled: '已取消',
+    superseded: '已替换',
+    waiting: '等待',
+    done: '完成',
+    error: '失败',
+    blocked: '依赖阻塞',
+  };
+  return labels[status] || status || '等待';
+}
+
+function _planStepsHtml(steps){
+  if (!Array.isArray(steps) || !steps.length) return '';
+  return '<div class="plan-step-list">' + steps.map((step, i) =>
+    (() => {
+      const req = step.requirements || {};
+      const capabilities = Array.isArray(req.capabilities) ? req.capabilities : [];
+      const inputs = Array.isArray(req.input_artifacts) ? req.input_artifacts : [];
+      const produces = Array.isArray(step.produces) ? step.produces : [];
+      const requirementText = [
+        capabilities.length ? '能力 ' + capabilities.join('、') : '',
+        inputs.length ? '输入 ' + inputs.join('、') : '',
+        produces.length ? '产出 ' + produces.join('、') : '',
+        req.large_context ? '大上下文' : '',
+      ].filter(Boolean).join(' · ');
+      return '<div class="plan-step-row" data-step-id="' + escapeHtml(step.id || '') + '">' +
+        '<span class="plan-step-index">' + (i + 1) + '</span>' +
+        '<span class="plan-step-title">' + escapeHtml(step.title || step.id || '步骤') + '</span>' +
+        (step.depends_on && step.depends_on.length
+          ? '<span class="plan-step-deps">依赖 ' + escapeHtml(step.depends_on.join('、')) + '</span>'
+          : '') +
+        (requirementText
+          ? '<span class="plan-step-deps" title="' + escapeHtml(requirementText) + '">' +
+              escapeHtml(requirementText) + '</span>'
+          : '') +
+        '<span class="plan-step-status is-' + escapeHtml(step.status || 'waiting') + '">' +
+          escapeHtml(_planStatusLabel(step.status)) +
+        '</span>' +
+      '</div>';
+    })()
+  ).join('') + '</div>';
+}
+
+function _applyPlanCardState(card, ev){
+  if (!card) return;
+  if (ev.plan_id) card.dataset.planId = String(ev.plan_id);
+  if (ev.version) card.dataset.planVersion = String(ev.version);
+  const status = ev.status || (ev.steps && ev.steps.length ? 'pending_approval' : 'pending_approval');
+  card.dataset.planStatus = status;
+  const kicker = card.querySelector('.plan-card-kicker');
+  if (kicker){
+    const version = card.dataset.planVersion;
+    kicker.textContent = '计划' + (version ? ' v' + version : '') + ' · ' + _planStatusLabel(status);
+  }
+  const stepsEl = card.querySelector('.plan-step-list');
+  if (stepsEl && ev.steps) stepsEl.outerHTML = _planStepsHtml(ev.steps);
+  const actions = card.querySelector('.plan-card-actions');
+  if (actions){
+    const canApprove = status === 'pending_approval' || status === 'interrupted';
+    actions.hidden = !canApprove;
+    const approve = actions.querySelector('.plan-card-approve');
+    if (approve) approve.textContent = status === 'interrupted' ? '继续执行' : '批准并执行';
+  }
+}
+
 function _renderPlanCard(block, ev){
   if (!block || !block.container) return;
+  document.querySelectorAll('.plan-failure-card').forEach(node => node.remove());
+  document.querySelectorAll('.plan-card[data-plan-id]').forEach(oldCard => {
+    if (
+      ev.plan_id &&
+      oldCard.dataset.planId &&
+      oldCard.dataset.planId !== String(ev.plan_id || '') &&
+      ['pending_approval', 'interrupted'].includes(oldCard.dataset.planStatus)
+    ){
+      _applyPlanCardState(oldCard, {plan_id: oldCard.dataset.planId, status: 'superseded'});
+    }
+  });
   const old = block.container.querySelector('.plan-card');
   if (old) old.remove();
   const overview = ev.overview || '计划已提交';
   const path = ev.path || '';
   const card = document.createElement('div');
   card.className = 'plan-card';
+  card.dataset.planId = ev.plan_id || '';
+  card.dataset.planVersion = ev.version || '';
+  card.dataset.planStatus = ev.status || 'pending_approval';
   card.innerHTML =
-    '<div class="plan-card-kicker">计划已提交</div>' +
+    '<div class="plan-card-kicker">计划' + (ev.version ? ' v' + escapeHtml(String(ev.version)) : '') +
+      ' · ' + escapeHtml(_planStatusLabel(card.dataset.planStatus)) + '</div>' +
     '<div class="plan-card-overview">' + escapeHtml(overview) + '</div>' +
+    _planStepsHtml(ev.steps || []) +
     (path
       ? '<button type="button" class="plan-card-preview" title="预览计划">' +
           '<svg class="plan-card-preview-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>' +
@@ -2428,10 +2917,139 @@ function _renderPlanCard(block, ev){
   (bubble || block.container).appendChild(card);
   const preview = card.querySelector('.plan-card-preview');
   if (preview) preview.addEventListener('click', () => previewPlan(path));
-  card.querySelector('.plan-card-approve').addEventListener('click', approvePlan);
+  card.querySelector('.plan-card-approve').addEventListener(
+    'click', () => approvePlan(card.dataset.planId)
+  );
   card.querySelector('.plan-card-continue').addEventListener('click', continuePlanning);
+  _applyPlanCardState(card, ev);
   updateCollabModeUI();
   scrollToBottom(true);
+}
+
+function _renderPlanGenerationFailure(ev){
+  const old = ev.draft_id
+    ? document.querySelector('.plan-failure-card[data-draft-id="' + CSS.escape(String(ev.draft_id)) + '"]')
+    : null;
+  if (old) {
+    const overview = old.querySelector('.plan-card-overview');
+    if (overview) overview.textContent = ev.message || '成员调研已完成，但结构化计划提交失败。';
+    return old;
+  }
+  const identity = _identityFor({speaker: 'host', speaker_name: '计划生成'});
+  identity.color = '#c0392b';
+  const block = _createReplyBlock(identity, currentTaskId);
+  block.bodyEl.innerHTML = '';
+  const card = document.createElement('div');
+  card.className = 'plan-card plan-failure-card';
+  if (ev.draft_id) card.dataset.draftId = String(ev.draft_id);
+  const retryable = ev.retryable !== false && !!ev.draft_id;
+  card.innerHTML =
+    '<div class="plan-card-kicker">计划未生成</div>' +
+    '<div class="plan-card-overview">' +
+      escapeHtml(ev.message || '成员调研已完成，但结构化计划提交失败。') +
+    '</div>' +
+    '<div class="plan-failure-hint">成员调研结果已保存，重试不会再次运行成员。</div>' +
+    (retryable
+      ? '<div class="plan-card-actions">' +
+          '<button type="button" class="plan-card-btn plan-card-approve plan-retry-btn">重试生成计划</button>' +
+        '</div>'
+      : '');
+  block.bodyEl.appendChild(card);
+  const retry = card.querySelector('.plan-retry-btn');
+  if (retry) {
+    retry.addEventListener('click', () => retryGroupPlan(card.dataset.draftId));
+  }
+  scrollToBottom(true);
+  return card;
+}
+
+async function retryGroupPlan(draftId){
+  if (!currentSessionId || !draftId || _isRunning()) return;
+  setRunning(true);
+  showThinking();
+  let data;
+  try {
+    const res = await fetch('/api/sessions/' + encodeURIComponent(currentSessionId) + '/group-plan/retry', {
+      method: 'POST',
+    });
+    data = await res.json();
+    if (!res.ok || !data.task_id) {
+      throw new Error(data && typeof data.detail === 'string' ? data.detail : '重试失败');
+    }
+  } catch (e) {
+    removeThinking();
+    setRunning(false);
+    _append('<div class="msg-error">' + escapeHtml(e.message || '重试失败') + '</div>');
+    return;
+  }
+  currentTaskId = data.task_id;
+  currentSessionId = data.session_id || currentSessionId;
+  currentStreamState = _createStreamState(null);
+  _connectToStream(currentTaskId, {
+    getState: () => currentStreamState,
+    setState: (updates) => Object.assign(currentStreamState, updates),
+  });
+  loadSessions();
+}
+
+function _updatePlanProgress(ev){
+  let card = ev.plan_id
+    ? document.querySelector('.plan-card[data-plan-id="' + CSS.escape(String(ev.plan_id)) + '"]')
+    : null;
+  if (!card){
+    const identity = _identityFor({speaker: 'host', speaker_name: '计划进度'});
+    identity.color = '#1a73e8';
+    const block = _createReplyBlock(identity, currentTaskId);
+    block.bodyEl.innerHTML = '';
+    _renderPlanCard(block, {
+      overview: ev.overview || '计划执行进度',
+      path: ev.path || '',
+      plan_id: ev.plan_id,
+      version: ev.version,
+      status: ev.status,
+      steps: ev.steps || [],
+    });
+    return;
+  }
+  _applyPlanCardState(card, ev);
+  updateCollabModeUI();
+  scrollToBottom(true);
+}
+
+async function _loadSessionPlanState(sessionId){
+  if (!sessionId) return;
+  try {
+    const data = await fetch('/api/sessions/' + encodeURIComponent(sessionId) + '/plan')
+      .then(r => r.json());
+    if (!data || data.detail) return;
+    if (data.plan){
+      const plan = data.plan;
+      const event = {
+        type: 'plan_progress',
+        plan_id: plan.id,
+        status: plan.status,
+        overview: plan.overview,
+        path: plan.markdown_path,
+        version: plan.version,
+        steps: data.steps || [],
+      };
+      const existing = document.querySelector('.plan-card[data-plan-id="' + CSS.escape(String(plan.id)) + '"]');
+      if (existing) _applyPlanCardState(existing, event);
+      else _updatePlanProgress(event);
+    }
+    const draft = data.draft;
+    if (draft && draft.status === 'retry_pending'){
+      _renderPlanGenerationFailure({
+        code: 'plan_generation_failed',
+        draft_id: draft.id,
+        retryable: true,
+        reason_code: draft.error_code,
+        message: draft.error_message || '成员调研已完成，但结构化计划提交失败。',
+      });
+    }
+  } catch (e) {
+    console.warn('load session plan', e);
+  }
 }
 
 function previewPlan(path){
@@ -2445,13 +3063,17 @@ function continuePlanning(){
   if (input) input.focus();
 }
 
-async function approvePlan(){
-  if (!currentSessionId || _isRunning()) return;
+async function approvePlan(planId){
+  if (!currentSessionId || !planId || _isRunning()) return;
   setRunning(true);
   showThinking();
   let data;
   try {
-    const res = await fetch('/api/sessions/' + encodeURIComponent(currentSessionId) + '/approve-plan', {method:'POST'});
+    const res = await fetch('/api/sessions/' + encodeURIComponent(currentSessionId) + '/approve-plan', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({plan_id: planId}),
+    });
     data = await res.json();
     if (!res.ok || !data.task_id) {
       const detail = data && data.detail;
@@ -2464,6 +3086,10 @@ async function approvePlan(){
     return;
   }
   _syncCollaborationMode('agent');
+  const approvedCard = document.querySelector(
+    '.plan-card[data-plan-id="' + CSS.escape(String(planId)) + '"]'
+  );
+  if (approvedCard) _applyPlanCardState(approvedCard, {plan_id: planId, status: 'running'});
   const message = data.message || '已批准计划，开始执行。';
   const approveUserNode = appendUserMsg(message, data.message_id);
   if (data.message_id && approveUserNode) approveUserNode.dataset.messageId = data.message_id;
@@ -2471,6 +3097,7 @@ async function approvePlan(){
   currentSessionId = data.session_id || currentSessionId;
   incrementUserMsgCount();
   _activateSentSession(currentSessionId, message);
+  loadSessions();
   currentStreamState = _createStreamState(null);
   _connectToStream(currentTaskId, {
     getState: () => currentStreamState,
@@ -2644,12 +3271,12 @@ async function confirmEditUserMsg(msgNode){
   const ta = editBox && editBox.querySelector('.msg-edit-textarea');
   const text = (ta && ta.value || '').trim();
   if (!text) {
-    alert('消息内容不能为空');
+    showToast('消息内容不能为空', 'error');
     return;
   }
   const messageId = msgNode.dataset.messageId;
   if (!messageId) {
-    alert('该消息缺少 ID，请刷新会话后再编辑');
+    showToast('该消息缺少 ID，请刷新会话后再编辑', 'error');
     return;
   }
 
@@ -2707,7 +3334,7 @@ async function forkSessionAtMsg(msgNode){
   if (!msgNode || !currentSessionId) return;
   const messageId = msgNode.dataset.messageId;
   if (!messageId) {
-    _append('<div class="msg-error">该消息缺少 ID，请刷新会话后再分叉</div>');
+    _append('<div class="msg-error">该消息缺少 ID，请刷新会话后再从此处开新会话</div>');
     return;
   }
   try {
@@ -2718,7 +3345,7 @@ async function forkSessionAtMsg(msgNode){
     });
     const data = await res.json();
     if (!res.ok || !data?.session_id) {
-      const msg = data?.detail || data?.error || '分叉失败';
+      const msg = data?.detail || data?.error || '开新会话失败';
       _append('<div class="msg-error">' + escapeHtml(typeof msg === 'string' ? msg : JSON.stringify(msg)) + '</div>');
       return;
     }
@@ -2726,7 +3353,7 @@ async function forkSessionAtMsg(msgNode){
     await loadSessions();
     await loadSession(data.session_id);
   } catch(e) {
-    _append('<div class="msg-error">分叉失败: ' + escapeHtml(e.message) + '</div>');
+    _append('<div class="msg-error">开新会话失败: ' + escapeHtml(e.message) + '</div>');
   }
 }
 
@@ -2741,6 +3368,7 @@ async function reconnectToTask(sessionId, taskId){
   // 加载历史消息
   const c = document.getElementById('messages');
   c.innerHTML = '';
+  if (window.MdCharts) window.MdCharts.disposeDetached();
 
   try {
     const data = await fetch('/api/sessions/' + sessionId).then(r => r.json());
@@ -2756,19 +3384,19 @@ async function reconnectToTask(sessionId, taskId){
     }
     (data.messages || []).forEach(m => {
       if (m.role === 'user') {
-        appendUserMsg(m.content, m.id);
+        appendUserMsg(m.content, m.id, m.task_id);
       } else if (m.role === 'assistant') {
         if (m.speaker && m.speaker !== 'host') {
           _appendSpeakerBubble(_identityFor({
             speaker: m.speaker,
             speaker_name: m.speaker_name,
-          }), m.content, m.id);
+          }), m.content, m.id, m.task_id);
         } else if (m.speaker === 'host') {
           const identity = _identityFor({speaker: 'host', speaker_name: m.speaker_name || '主持人'});
           identity.color = '#1a73e8';
-          _appendSpeakerBubble(identity, m.content, m.id);
+          _appendSpeakerBubble(identity, m.content, m.id, m.task_id);
         } else {
-          appendAssistantMsg(m.content, m.id);
+          appendAssistantMsg(m.content, m.id, m.task_id);
         }
       }
     });
@@ -2796,10 +3424,10 @@ async function reconnectToTask(sessionId, taskId){
 /* ====== 快捷命令 ====== */
 
 const SLASH_COMMANDS = [
-  { name: '/clear', desc: '新建对话', run: () => newSession() },
+  { name: '/clear', desc: '新会话', run: () => newSession() },
   { name: '/agent', desc: '切换 Agent', run: () => openAgentPicker() },
   { name: '/model', desc: '切换模型', run: () => openModelPicker() },
-  { name: '/context', desc: '切换上下文回放', run: () => openContextPicker() },
+  { name: '/context', desc: '切换上下文', run: () => openContextPicker() },
 ];
 
 let _slashMatches = [];
@@ -2875,7 +3503,7 @@ function _renderAgentPicker(){
   const menu = document.getElementById('slashMenu');
   if (!menu) return;
 
-  const hint = '<div class="slash-menu-hint">选择Agent, ↑↓选择，Enter确认</div>';
+  const hint = '<div class="slash-menu-hint">选择 Agent · ↑↓ 选择 · Enter 确认</div>';
 
   if (!_agentPickerItems.length) {
     menu.innerHTML = hint +
@@ -2922,7 +3550,7 @@ function _renderModelPicker(){
   const menu = document.getElementById('slashMenu');
   if (!menu) return;
 
-  const hint = '<div class="slash-menu-hint">选择模型, ↑↓选择，Enter确认</div>';
+  const hint = '<div class="slash-menu-hint">选择模型 · ↑↓ 选择 · Enter 确认</div>';
   _slashIndex = Math.max(0, Math.min(_slashIndex, _modelPickerItems.length - 1));
   menu.innerHTML = hint + _modelPickerItems.map((item, i) => {
     const active = i === _slashIndex ? ' active' : '';
@@ -2975,21 +3603,21 @@ async function openModelPicker(){
 }
 
 const CONTEXT_MODE_OPTIONS = [
-  { id: 'chat', name: '可见对话', desc: '只回放问题和回复' },
-  { id: 'full', name: '完整轨迹', desc: '回放工具调用和结果' },
+  { id: 'chat', name: '问答', desc: '只带回问题和回复' },
+  { id: 'full', name: '含工具轨迹', desc: '带回工具调用和结果' },
 ];
 
 function updateContextModeChip(){
   const el = document.getElementById('contextModeLabel');
   if (!el) return;
   const opt = CONTEXT_MODE_OPTIONS.find(o => o.id === currentContextMode) || CONTEXT_MODE_OPTIONS[0];
-  el.textContent = '上下文回放 - ' + opt.name;
+  el.textContent = '上下文：' + opt.name;
 }
 
 function _renderContextPicker(){
   const menu = document.getElementById('slashMenu');
   if (!menu) return;
-  const hint = '<div class="slash-menu-hint">选择上下文回放, ↑↓选择，Enter确认</div>';
+  const hint = '<div class="slash-menu-hint">选择上下文 · ↑↓ 选择 · Enter 确认</div>';
   _slashIndex = Math.max(0, Math.min(_slashIndex, _contextPickerItems.length - 1));
   menu.innerHTML = hint + _contextPickerItems.map((item, i) => {
     const active = i === _slashIndex ? ' active' : '';
@@ -3048,8 +3676,8 @@ async function applyContextMode(mode){
     }
   }
   const note = mode === 'full'
-    ? '已切换为完整轨迹，之后的提问会带上工具调用和结果'
-    : '已切换为可见对话，之后的提问只带上问题和回复';
+    ? '已切换为「含工具轨迹」，之后的提问会带上工具调用和结果'
+    : '已切换为「问答」，之后的提问只带上问题和回复';
   _append('<div class="msg-info">' + escapeHtml(note) + '</div>');
 }
 
@@ -3495,7 +4123,7 @@ function _renderAtMenu(opts){
   if (!menu) return;
   const options = opts || {};
   if (options.loading || options.error) {
-    const hint = '<div class="slash-menu-hint">↑↓选择 · Enter 确认 · Esc 取消</div>';
+    const hint = '<div class="slash-menu-hint">↑↓ 选择 · Enter 确认 · Esc 取消</div>';
     const body = options.loading
       ? '<div class="slash-item slash-item-empty">加载文件列表…</div>'
       : '<div class="slash-item slash-item-empty">无法加载文件列表</div>';
@@ -3524,8 +4152,8 @@ function _renderAtMenu(opts){
   _slashOpen = false;
 
   const hintText = _atExpandedGroup
-    ? '↑↓选择 · Enter 确认 · Esc 收起'
-    : '↑↓选择 · Enter 确认 · 选中「…」展开更多';
+    ? '↑↓ 选择 · Enter 确认 · Esc 收起'
+    : '↑↓ 选择 · Enter 确认 · 选中「…」展开更多';
   let html = '<div class="slash-menu-hint">' + escapeHtml(hintText) + '</div>';
 
   rows.forEach((row, i) => {
@@ -3742,6 +4370,11 @@ async function sendMessage(){
     return;
   }
 
+  if (!currentAgentId && !currentGroupId) {
+    showToast('请先选择 Agent', 'error');
+    return;
+  }
+
   userScrolledUp = false;
   hasNewContentSinceScroll = false;
   _updateScrollButton();
@@ -3810,6 +4443,7 @@ async function sendMessage(){
   currentSessionId = data.session_id;
   incrementUserMsgCount();
   _activateSentSession(data.session_id, text);
+  loadSessions();
 
   if (_forceTitleSessions.has(data.session_id)) {
     _forceTitleSessions.delete(data.session_id);
@@ -4150,13 +4784,25 @@ function _toggleStepDetail(btn){
 }
 
 function _welcomeHtml(){
+  const sub = (!currentAgentId && !currentGroupId)
+    ? '请先在输入框上方选择 Agent，或输入 /agent'
+    : '输入股票代码或公司名称；可用 / 快捷命令、@ 引用文件或指定成员';
   return '<div id="welcome" class="welcome">' +
-    '<div class="welcome-title">输入股票代码或公司名称，开始分析</div>' +
+    '<div class="welcome-title">开始投研分析</div>' +
+    '<div class="welcome-sub">' + escapeHtml(sub) + '</div>' +
     '<div class="welcome-examples">' +
-      '<div class="example-card" onclick="fillExample(\'分析贵州茅台（600519）的基本面\')">分析贵州茅台（600519）的基本面</div>' +
-      '<div class="example-card" onclick="fillExample(\'对比宁德时代和比亚迪的财务数据\')">对比宁德时代和比亚迪的财务数据</div>' +
-      '<div class="example-card" onclick="fillExample(\'查看招商银行最新估值水平\')">查看招商银行最新估值水平</div>' +
+      '<button type="button" class="example-card" onclick="fillExample(\'分析贵州茅台（600519）的基本面\')">分析贵州茅台（600519）的基本面</button>' +
+      '<button type="button" class="example-card" onclick="fillExample(\'对比宁德时代和比亚迪的财务数据\')">对比宁德时代和比亚迪的财务数据</button>' +
+      '<button type="button" class="example-card" onclick="fillExample(\'查看招商银行最新估值水平\')">查看招商银行最新估值水平</button>' +
     '</div></div>';
+}
+
+function _renderWelcome(){
+  const messages = document.getElementById('messages');
+  if (!messages) return;
+  messages.innerHTML = _welcomeHtml() +
+    '<button id="btnScrollDown" class="btn-scroll-down" onclick="scrollToBottom(true)" style="display:none">↓ 回到底部</button>';
+  if (window.MdCharts) window.MdCharts.disposeDetached();
 }
 
 /* ====== 文件路径抽屉预览 ====== */
@@ -4226,35 +4872,56 @@ function _downloadDrawerSource(){
   document.body.removeChild(a);
 }
 
-function _downloadDrawerMarkdownPdf(){
+async function _downloadDrawerMarkdownPdf(){
   const file = _drawerCurrentFile;
-  if (!file || !window.html2pdf) {
-    alert('PDF 导出组件未加载，请刷新后重试');
+  const els = _drawerEls();
+  const source = els.body && els.body.querySelector('.drawer-content');
+  if (!file || !window.html2pdf || !source) {
+    showToast('PDF 导出组件未加载，请刷新后重试', 'error');
     return;
   }
-  const container = document.createElement('div');
-  container.style.padding = '24px';
-  container.style.fontFamily = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-  container.style.fontSize = '13px';
-  container.style.lineHeight = '1.7';
-  container.style.color = '#333';
-  container.style.maxWidth = '800px';
-  container.style.margin = '0 auto';
+  const replacements = [];
   try {
-    container.innerHTML = window.marked
-      ? marked.parse(file.content || '')
-      : '<pre>' + escapeHtml(file.content || '') + '</pre>';
-  } catch (_) {
-    container.textContent = file.content || '';
+    const charts = Array.from(source.querySelectorAll('.md-chart'));
+    for (const chartEl of charts) {
+      const canvas = chartEl.querySelector('.md-chart-canvas');
+      if (!canvas || !window.MdCharts) continue;
+      let dataUrl = '';
+      try {
+        dataUrl = await window.MdCharts.chartToDataUrl(chartEl);
+      } catch (_) {
+        dataUrl = '';
+      }
+      if (!dataUrl) continue;
+      const img = document.createElement('img');
+      img.src = dataUrl;
+      img.className = 'md-chart-export-img';
+      img.alt = (chartEl.querySelector('.md-chart-title') || {}).textContent || '图表';
+      canvas.replaceWith(img);
+      replacements.push({ img: img, canvas: canvas });
+    }
+    await _waitForImages(source);
+    await new Promise(function(resolve){
+      requestAnimationFrame(function(){ requestAnimationFrame(resolve); });
+    });
+    const pdfName = String(file.name || 'document').replace(/\.md$/i, '').replace(/\.markdown$/i, '') + '.pdf';
+    const worker = window.html2pdf().set({
+      margin: [12, 12, 12, 12],
+      filename: pdfName,
+      image: { type: 'jpeg', quality: 0.95 },
+      html2canvas: { scale: 2, logging: false, useCORS: true, backgroundColor: '#ffffff' },
+      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+      pagebreak: { mode: ['css', 'legacy'], avoid: ['.md-chart', 'pre', 'table', 'blockquote'] },
+    }).from(source).save();
+    if (worker && typeof worker.then === 'function') await worker;
+  } catch (err) {
+    console.error('drawer pdf export', err);
+    showToast('PDF 导出失败，请重试', 'error');
+  } finally {
+    replacements.forEach(function(item){
+      if (item.img.isConnected) item.img.replaceWith(item.canvas);
+    });
   }
-  const pdfName = String(file.name || 'document').replace(/\.md$/i, '').replace(/\.markdown$/i, '') + '.pdf';
-  html2pdf().set({
-    margin: [15, 15, 15, 15],
-    filename: pdfName,
-    image: { type: 'jpeg', quality: 0.95 },
-    html2canvas: { scale: 2, logging: false, useCORS: true },
-    jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-  }).from(container).save();
 }
 
 function _buildDrawerDownloadToolbar(file){
@@ -4442,6 +5109,7 @@ function _onDrawerKeydown(e){
 function _drawerShowLoading(){
   const els = _drawerEls();
   _clearDrawerToolbar();
+  if (els.body && window.MdCharts) window.MdCharts.dispose(els.body);
   if (els.body) els.body.innerHTML = '<div class="loading">加载中...</div>';
 }
 
@@ -4505,15 +5173,7 @@ function _renderFilePreview(data, apiPath){
     let inner;
     if (data.ext === '.md' || data.ext === '.markdown') {
       try {
-        if (window.marked) {
-          const rawMd = marked.parse(data.content || '');
-          const cleanMd = window.DOMPurify
-            ? DOMPurify.sanitize(rawMd, { USE_PROFILES: { html: true } })
-            : rawMd;
-          inner = linkifyDataPaths(cleanMd);
-        } else {
-          inner = '<pre>' + escapeHtml(data.content || '') + '</pre>';
-        }
+        inner = renderMarkdown(data.content || '');
       } catch (_) {
         inner = '<pre>' + escapeHtml(data.content || '') + '</pre>';
       }
@@ -4529,6 +5189,7 @@ function _renderFilePreview(data, apiPath){
       inner = '<pre>' + escapeHtml(data.content || '') + '</pre>';
     }
     els.body.innerHTML = '<div class="drawer-content">' + inner + '</div>';
+    if (window.MdCharts) window.MdCharts.enhance(els.body);
     return;
   }
   _clearDrawerToolbar();
@@ -4708,6 +5369,13 @@ function _initFileDrawer(){
         e.preventDefault();
         e.stopPropagation();
         copyMessage(copyBtn);
+        return;
+      }
+      const downloadBtn = e.target.closest('.btn-download-log');
+      if (downloadBtn && messages.contains(downloadBtn)) {
+        e.preventDefault();
+        e.stopPropagation();
+        downloadTraceLog(downloadBtn);
         return;
       }
       const editBtn = e.target.closest('.btn-edit-msg');
@@ -5582,6 +6250,7 @@ function _initLeftSplitResize(){
 /* ====== 页面初始化 ====== */
 
 window.addEventListener('DOMContentLoaded', () => {
+  _renderWelcome();
   _initScrollListener();
   _initDragDrop();
   _initPathDropToInput();
@@ -5589,6 +6258,7 @@ window.addEventListener('DOMContentLoaded', () => {
   _initShareMode();
   _initLeftSplitResize();
   _initComposerAgents();
+  _initGroupMembers();
   initChatFileTree();
   const params = new URLSearchParams(location.search);
   const sid = params.get('session');
@@ -5613,6 +6283,7 @@ window.addEventListener('DOMContentLoaded', () => {
     if (sid) {
       await loadSession(sid);
     } else {
+      _renderWelcome();
       await loadSessions();
       // 检查是否有运行中的会话，自动重连
       _autoReconnectRunning();

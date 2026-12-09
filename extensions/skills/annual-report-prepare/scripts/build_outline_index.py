@@ -1,32 +1,46 @@
 #!/usr/bin/env python3
-"""Build section index from PDF bookmarks, mapped onto Markdown line numbers."""
+"""Build a Markdown-line chapter index from fused annual-report outline evidence."""
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from anchor_evidence import (
+    AnchorCandidate,
+    AnchorResolution,
+    EvidenceNode,
+    aliases_for_title,
+    atomic_write_json,
+    audit_path_for_output,
+    audit_pending,
+    build_page_index,
+    build_review_packet,
+    clean_heading_for_output,
+    discover_body_top_nodes,
+    extract_pdf_evidence,
+    file_sha256,
+    resolve_anchor,
+    title_similarity,
+)
 from index_common import (
     FINANCIAL_REPORT_SPECS,
     ChapterNode,
     LocatedNode,
     assign_top_level_line_ends,
     chapter_order_from_prefix,
-    clean_bookmark_title,
     default_output_path,
     detect_toc,
     extract_chapter_children,
-    find_page_line_window,
     infer_company,
     infer_ticker_and_year,
     is_expandable_profile_or_mda,
-    locate_node,
     locate_note_children,
-    match_financial_spec,
     normalize,
     report_file_value,
     split_section_title,
@@ -35,15 +49,15 @@ from index_common import (
 
 
 MIN_LOCATED_TOP_LEVEL = 3
-_PAGE_PAD_PAGES = 3
 
 
-@dataclass(frozen=True)
-class OutlineNode:
+@dataclass
+class ChapterSpec:
+    chapter_id: str
     title: str
-    depth: int
-    page: int  # 0-based
-    path: tuple[str, ...]
+    aliases: list[str]
+    order: int
+    evidence: list[EvidenceNode] = field(default_factory=list)
 
 
 def _ensure_package(package_name: str, import_name: str | None = None) -> None:
@@ -64,7 +78,6 @@ def _ensure_package(package_name: str, import_name: str | None = None) -> None:
                 stderr=subprocess.DEVNULL,
             )
             __import__(module_name)
-            print(f"[build-outline-index] 安装完成: {package_name}", file=sys.stderr)
             return
         except (subprocess.CalledProcessError, ImportError):
             pass
@@ -76,125 +89,19 @@ def _ensure_package(package_name: str, import_name: str | None = None) -> None:
             stderr=subprocess.DEVNULL,
         )
         __import__(module_name)
-        print(f"[build-outline-index] 安装完成: {package_name}", file=sys.stderr)
     except (subprocess.CalledProcessError, ImportError) as exc:
         print(f"[build-outline-index] 无法安装 {package_name}: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
 
 
-def read_outline(doc) -> list[OutlineNode]:
-    try:
-        toc = doc.get_toc(simple=True) or []
-    except Exception as exc:  # noqa: BLE001 — outline is best-effort
-        print(f"[build-outline-index] 读取书签失败: {exc}", file=sys.stderr)
-        return []
-
-    nodes: list[OutlineNode] = []
-    stack: list[str] = []
-    for entry in toc:
-        if not isinstance(entry, (list, tuple)) or len(entry) < 3:
-            continue
-        level, raw_title, page1 = entry[0], entry[1], entry[2]
-        try:
-            level_num = int(level)
-            page1_num = int(page1)
-        except (TypeError, ValueError):
-            continue
-        if level_num < 1 or page1_num < 1:
-            continue
-        title = clean_bookmark_title(str(raw_title))
-        if not title:
-            continue
-        depth = level_num - 1
-        stack = stack[:depth]
-        stack.append(title)
-        nodes.append(
-            OutlineNode(
-                title=title,
-                depth=depth,
-                page=page1_num - 1,
-                path=tuple(stack),
-            )
-        )
-    return nodes
-
-
-def _path_under_financial_report(path: tuple[str, ...]) -> bool:
-    return any("财务报告" in part or "财务会计报告" in part for part in path)
-
-
-def _aliases_for_title(title: str) -> list[str]:
-    prefix, name = split_section_title(title)
-    aliases = [title]
-    if prefix and name:
-        aliases.extend([f"{prefix} {name}", f"{prefix}{name}", name])
-    elif name:
-        aliases.append(name)
+def _is_financial_root_title(title: str) -> bool:
     core = strip_heading_prefix(title)
-    if core and core not in aliases:
-        aliases.append(core)
-    # de-dupe while preserving order
-    seen: set[str] = set()
-    result: list[str] = []
-    for alias in aliases:
-        key = alias.strip()
-        if not key or key in seen:
-            continue
-        seen.add(key)
-        result.append(key)
-    return result
+    return "财务报告" in core or "财务会计报告" in core
 
 
-def locate_with_page_hint(
-    lines: list[str],
-    *,
-    chapter_id: str,
-    aliases: list[str],
-    page_0based: int,
-    toc_start: int,
-    toc_end: int,
-    search_start: int = 1,
-    search_end: int | None = None,
-    pass_name: str = "outline",
-) -> LocatedNode | None:
-    page_1based = page_0based + 1
-    hard_end = search_end if search_end is not None else len(lines)
-
-    window = find_page_line_window(lines, page_1based)
-    if window is not None:
-        win_start, win_end = window
-        # Allow a few pages after the bookmark page — headings often land near the mark.
-        padded_end = win_end
-        for offset in range(1, _PAGE_PAD_PAGES + 1):
-            next_window = find_page_line_window(lines, page_1based + offset)
-            if next_window is None:
-                break
-            padded_end = next_window[1]
-        local_start = max(search_start, win_start)
-        local_end = min(hard_end, padded_end)
-        found = locate_node(
-            lines,
-            chapter_id=chapter_id,
-            aliases=aliases,
-            toc_start=toc_start,
-            toc_end=toc_end,
-            search_start=local_start,
-            search_end=local_end,
-            pass_name=f"{pass_name}_page",
-        )
-        if found is not None:
-            return found
-
-    return locate_node(
-        lines,
-        chapter_id=chapter_id,
-        aliases=aliases,
-        toc_start=toc_start,
-        toc_end=toc_end,
-        search_start=search_start,
-        search_end=hard_end,
-        pass_name=pass_name,
-    )
+def _is_incomplete_section_title(title: str) -> bool:
+    prefix, name = split_section_title(title)
+    return bool(prefix and not name)
 
 
 def _chapter_id_for_top_level(title: str, fallback_order: int) -> str:
@@ -203,56 +110,294 @@ def _chapter_id_for_top_level(title: str, fallback_order: int) -> str:
         order = chapter_order_from_prefix(prefix)
         if order:
             return f"chapter_{order:02d}"
+    if title.startswith("致股东"):
+        return "chapter_00"
     return f"chapter_{fallback_order:02d}"
 
 
+def _evidence_matches_title(node: EvidenceNode, title: str, aliases: list[str]) -> bool:
+    if title_similarity(node.title, title) >= 0.86:
+        return True
+    return any(title_similarity(node.title, alias) >= 0.90 for alias in aliases)
+
+
+def _merge_top_spec(
+    specs: list[ChapterSpec],
+    *,
+    chapter_id: str,
+    title: str,
+    order: int,
+    evidence: list[EvidenceNode],
+) -> None:
+    aliases = aliases_for_title(title)
+    for spec in specs:
+        if spec.chapter_id == chapter_id:
+            if not spec.evidence:
+                spec.evidence.extend(evidence)
+            return
+        if title_similarity(spec.title, title) >= 0.94:
+            spec.evidence.extend(evidence)
+            return
+    specs.append(
+        ChapterSpec(
+            chapter_id=chapter_id,
+            title=title,
+            aliases=aliases,
+            order=order,
+            evidence=list(evidence),
+        )
+    )
+
+
+def build_expected_top_specs(
+    *,
+    lines: list[str],
+    evidence: list[EvidenceNode],
+    page_by_line: list[int | None],
+    toc_entries: list[dict],
+    toc_start: int,
+    toc_end: int,
+) -> tuple[list[ChapterSpec], list[EvidenceNode], list[str]]:
+    warnings: list[str] = []
+    specs: list[ChapterSpec] = []
+    fallback_order = 1
+
+    for entry in toc_entries:
+        title = str(entry.get("title") or "").strip()
+        if not title or _is_financial_root_title(title) or _is_incomplete_section_title(title):
+            continue
+        order = int(entry.get("order") or fallback_order)
+        chapter_id = _chapter_id_for_top_level(title, order)
+        _merge_top_spec(
+            specs,
+            chapter_id=chapter_id,
+            title=title,
+            order=order,
+            evidence=[
+                node
+                for node in evidence
+                if _evidence_matches_title(node, title, aliases_for_title(title))
+            ],
+        )
+        fallback_order += 1
+
+    for node in evidence:
+        if (
+            node.depth != 0
+            or _is_financial_root_title(node.title)
+            or _is_incomplete_section_title(node.title)
+        ):
+            continue
+        if not (
+            node.title.startswith("致股东")
+            or split_section_title(node.title)[0]
+        ):
+            continue
+        prefix, _name = split_section_title(node.title)
+        order = chapter_order_from_prefix(prefix) or node.order + 100
+        chapter_id = _chapter_id_for_top_level(node.title, fallback_order)
+        _merge_top_spec(
+            specs,
+            chapter_id=chapter_id,
+            title=node.title,
+            order=order,
+            evidence=[
+                candidate
+                for candidate in evidence
+                if _evidence_matches_title(candidate, node.title, aliases_for_title(node.title))
+            ],
+        )
+        fallback_order += 1
+
+    discovered = discover_body_top_nodes(
+        lines,
+        page_by_line,
+        toc_start=toc_start,
+        toc_end=toc_end,
+    )
+    for node in discovered:
+        if _is_financial_root_title(node.title) or _is_incomplete_section_title(node.title):
+            continue
+        if any(title_similarity(spec.title, node.title) >= 0.94 for spec in specs):
+            continue
+        prefix, _name = split_section_title(node.title)
+        order = chapter_order_from_prefix(prefix) or node.order
+        chapter_id = _chapter_id_for_top_level(node.title, fallback_order)
+        _merge_top_spec(
+            specs,
+            chapter_id=chapter_id,
+            title=node.title,
+            order=order,
+            evidence=[node],
+        )
+        fallback_order += 1
+
+    specs.sort(key=lambda item: (item.order, item.title))
+    finance_nodes = [
+        node
+        for node in evidence
+        if node.depth == 0 and _is_financial_root_title(node.title)
+    ]
+    if not finance_nodes:
+        warnings.append("未找到财务报告根章节证据")
+    return specs, finance_nodes, warnings
+
+
+def _parse_assignments(values: list[str], *, flag: str) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for raw in values:
+        if "=" not in raw:
+            raise ValueError(f"{flag} 需要 chapter_id=value：{raw}")
+        chapter_id, value = raw.split("=", 1)
+        chapter_id = chapter_id.strip()
+        value = value.strip()
+        if not chapter_id or not value:
+            raise ValueError(f"{flag} 需要 chapter_id=value：{raw}")
+        if chapter_id in result:
+            raise ValueError(f"{flag} 重复指定 chapter_id：{chapter_id}")
+        result[chapter_id] = value
+    return result
+
+
+def _manual_candidate(
+    lines: list[str],
+    page_by_line: list[int | None],
+    *,
+    chapter_id: str,
+    expected_title: str,
+    aliases: list[str],
+    line_no: int,
+) -> AnchorCandidate:
+    if not 1 <= line_no <= len(lines):
+        raise ValueError(f"{chapter_id}: manual line 越界: {line_no}")
+    title = lines[line_no - 1].strip()
+    if not title:
+        raise ValueError(f"{chapter_id}: manual line 是空行: {line_no}")
+    similarity = max((title_similarity(alias, title) for alias in aliases), default=0.0)
+    if similarity < 0.86:
+        raise ValueError(
+            f"{chapter_id}: manual line {line_no} 与期望标题 {expected_title!r} 不匹配"
+        )
+    return AnchorCandidate(
+        line=line_no,
+        title=title,
+        matched_alias=expected_title,
+        similarity=similarity,
+        score=100.0,
+        page=page_by_line[line_no - 1],
+        sources=["manual"],
+    )
+
+
+def _select_resolution(
+    resolution: AnchorResolution,
+    *,
+    lines: list[str],
+    page_by_line: list[int | None],
+    choice: str | None,
+    manual_line: str | None,
+) -> tuple[AnchorCandidate | None, str, list[str], bool]:
+    warnings: list[str] = []
+    if choice is not None:
+        matched = next(
+            (item for item in resolution.candidates if item.candidate_id == choice),
+            None,
+        )
+        if matched is None:
+            valid = ", ".join(item.candidate_id for item in resolution.candidates) or "(none)"
+            raise ValueError(
+                f"{resolution.chapter_id}: 无效 candidate_id {choice!r}; 可用: {valid}"
+            )
+        return matched, "model_choice", warnings, False
+
+    if manual_line is not None:
+        try:
+            line_no = int(manual_line)
+        except ValueError as exc:
+            raise ValueError(
+                f"{resolution.chapter_id}: manual line 必须是整数: {manual_line!r}"
+            ) from exc
+        return (
+            _manual_candidate(
+                lines,
+                page_by_line,
+                chapter_id=resolution.chapter_id,
+                expected_title=resolution.expected_title,
+                aliases=resolution.aliases,
+                line_no=line_no,
+            ),
+            "manual_line",
+            ["使用人工 Markdown 行号覆盖"],
+            False,
+        )
+
+    if resolution.selected is not None and not resolution.ambiguous:
+        return resolution.selected, "auto", warnings, False
+    if resolution.candidates:
+        warnings.append(
+            f"{resolution.chapter_id}: 候选冲突，最高分 "
+            f"{resolution.candidates[0].score:.1f}"
+        )
+    return None, "pending", warnings, True
+
+
+def _located_from_candidate(candidate: AnchorCandidate, chapter_id: str, mode: str) -> LocatedNode:
+    return LocatedNode(
+        chapter_id=chapter_id,
+        line_start=candidate.line,
+        title=candidate.title,
+        matched_alias=candidate.matched_alias,
+        located_in_pass=f"{mode}:{','.join(candidate.sources)}",
+    )
+
+
 def _collect_bookmark_children(
-    nodes: list[OutlineNode],
+    nodes: list[EvidenceNode],
     parent_path: tuple[str, ...],
-) -> list[OutlineNode]:
-    """Direct children bookmarks under parent_path (depth == len(parent_path))."""
+) -> list[EvidenceNode]:
     parent_depth = len(parent_path)
-    children: list[OutlineNode] = []
-    for node in nodes:
-        if node.depth != parent_depth:
-            continue
-        if node.path[:parent_depth] != parent_path:
-            continue
-        children.append(node)
-    return children
+    return [
+        node
+        for node in nodes
+        if node.source == "bookmark"
+        and node.depth == parent_depth
+        and node.path[:parent_depth] == parent_path
+    ]
 
 
 def _children_from_bookmarks(
     parent: LocatedNode,
-    child_bookmarks: list[OutlineNode],
+    child_bookmarks: list[EvidenceNode],
     lines: list[str],
+    page_by_line: list[int | None],
     toc_start: int,
     toc_end: int,
 ) -> list[ChapterNode]:
     children: list[ChapterNode] = []
     child_index = 1
     for bookmark in child_bookmarks:
-        aliases = _aliases_for_title(bookmark.title)
-        found = locate_with_page_hint(
+        resolution = resolve_anchor(
             lines,
             chapter_id=f"{parent.chapter_id}_item_{child_index:02d}",
-            aliases=aliases,
-            page_0based=bookmark.page,
+            expected_title=bookmark.title,
+            aliases=aliases_for_title(bookmark.title),
+            evidence=[bookmark],
+            page_by_line=page_by_line,
             toc_start=toc_start,
             toc_end=toc_end,
             search_start=parent.line_start,
             search_end=parent.line_end,
-            pass_name="outline_child",
         )
-        if found is None:
-            continue
-        if found.line_start < parent.line_start or found.line_start > parent.line_end:
+        selected = resolution.selected or (
+            resolution.candidates[0] if resolution.candidates else None
+        )
+        if selected is None or not parent.line_start <= selected.line <= parent.line_end:
             continue
         children.append(
             ChapterNode(
                 chapter_id=f"{parent.chapter_id}_item_{child_index:02d}",
-                title=found.title,
-                line_start=found.line_start,
+                title=selected.title,
+                line_start=selected.line,
                 line_end=0,
             )
         )
@@ -260,159 +405,314 @@ def _children_from_bookmarks(
 
     for index, child in enumerate(children):
         next_start = (
-            children[index + 1].line_start if index < len(children) - 1 else parent.line_end + 1
+            children[index + 1].line_start
+            if index < len(children) - 1
+            else parent.line_end + 1
         )
         child.line_end = max(child.line_start, next_start - 1)
     return children
 
 
-def build_index(pdf_path: Path, md_path: Path) -> tuple[dict, dict]:
+def _normalize_title_match(left: str, right: str) -> bool:
+    a = normalize(strip_heading_prefix(left))
+    b = normalize(strip_heading_prefix(right))
+    if not a or not b:
+        return False
+    return a == b or a in b or b in a
+
+
+def _financial_evidence(evidence: list[EvidenceNode], spec: dict) -> list[EvidenceNode]:
+    aliases = list(spec["aliases"])
+    return [
+        node
+        for node in evidence
+        if any(title_similarity(node.title, alias) >= 0.90 for alias in aliases)
+    ]
+
+
+def _decision_payload(
+    resolution: AnchorResolution,
+    candidate: AnchorCandidate,
+    mode: str,
+) -> dict:
+    alternatives = [
+        node
+        for node in resolution.candidates
+        if node.line != candidate.line and node.score >= candidate.score - 25
+    ]
+    source_priority = {
+        "manual": 0,
+        "bookmark": 1,
+        "toc_link": 2,
+        "toc_text": 3,
+        "pdf_body": 4,
+        "pdf_signature": 5,
+        "body": 6,
+    }
+    primary_source = min(
+        candidate.sources or ["body"],
+        key=lambda item: source_priority.get(item, 99),
+    )
+    return {
+        "chapter_id": resolution.chapter_id,
+        "selected_line": candidate.line,
+        "candidate_id": candidate.candidate_id,
+        "title": candidate.title,
+        "source": primary_source,
+        "resolved_by": mode,
+        "score": round(candidate.score, 2),
+        "similarity": round(candidate.similarity, 4),
+        "alternatives": [item.audit_payload() for item in alternatives[:8]],
+    }
+
+
+def _audit_base(
+    *,
+    pdf_path: Path,
+    md_path: Path,
+    fingerprint: str,
+    evidence: list[EvidenceNode],
+    warnings: list[str],
+) -> dict:
+    counts: dict[str, int] = {}
+    for node in evidence:
+        counts[node.source] = counts.get(node.source, 0) + 1
+    return {
+        "schema_version": 1,
+        "input_fingerprint": fingerprint,
+        "inputs": {
+            "pdf": str(pdf_path),
+            "md": str(md_path),
+            "pdf_sha256": file_sha256(pdf_path),
+            "md_sha256": file_sha256(md_path),
+        },
+        "evidence_counts": counts,
+        "warnings": list(warnings),
+        "decisions": [],
+        "pending": [],
+    }
+
+
+def build_index(
+    pdf_path: Path,
+    md_path: Path,
+    *,
+    choices: dict[str, str] | None = None,
+    manual_lines: dict[str, str] | None = None,
+    expect_fingerprint: str | None = None,
+) -> dict:
     import pymupdf
 
+    choices = dict(choices or {})
+    manual_lines = dict(manual_lines or {})
     lines = md_path.read_text(encoding="utf-8").splitlines()
     company = infer_company(lines)
     ticker, year = infer_ticker_and_year(md_path, lines)
-    toc_start, toc_end, _toc_entries = detect_toc(lines)
+    toc_start, toc_end, toc_entries = detect_toc(lines)
+    page_ranges, page_by_line = build_page_index(lines)
+    fingerprint = hashlib.sha256(
+        f"{file_sha256(pdf_path)}:{file_sha256(md_path)}".encode("ascii")
+    ).hexdigest()
+    if expect_fingerprint and expect_fingerprint != fingerprint:
+        raise ValueError(
+            "输入文件在模型审查后发生了变化，请重新生成审查包: "
+            f"expected={expect_fingerprint} actual={fingerprint}"
+        )
 
     doc = pymupdf.open(str(pdf_path))
     try:
-        outline = read_outline(doc)
+        evidence = extract_pdf_evidence(doc)
     finally:
         doc.close()
 
-    if not outline:
-        raise RuntimeError("PDF 无可用书签大纲")
+    specs, finance_roots, warnings = build_expected_top_specs(
+        lines=lines,
+        evidence=evidence,
+        page_by_line=page_by_line,
+        toc_entries=toc_entries,
+        toc_start=toc_start,
+        toc_end=toc_end,
+    )
+    audit = _audit_base(
+        pdf_path=pdf_path,
+        md_path=md_path,
+        fingerprint=fingerprint,
+        evidence=evidence,
+        warnings=warnings,
+    )
 
-    top_level_nodes: list[LocatedNode] = []
+    known_ids = {spec.chapter_id for spec in specs}
+    known_ids.update(spec["chapter_id"] for spec in FINANCIAL_REPORT_SPECS)
+    unknown_choices = sorted(set(choices) - known_ids)
+    unknown_manual = sorted(set(manual_lines) - known_ids)
+    if unknown_choices:
+        raise ValueError("未知 --choice chapter_id: " + ", ".join(unknown_choices))
+    if unknown_manual:
+        raise ValueError("未知 --manual-line chapter_id: " + ", ".join(unknown_manual))
+
+    resolutions: list[AnchorResolution] = []
+    decisions: list[dict] = []
+    top_nodes: list[LocatedNode] = []
+    missing_top: list[str] = []
+    selected_by_id: dict[str, AnchorCandidate] = {}
+
+    for spec in specs:
+        resolution = resolve_anchor(
+            lines,
+            chapter_id=spec.chapter_id,
+            expected_title=spec.title,
+            aliases=spec.aliases,
+            evidence=spec.evidence,
+            page_by_line=page_by_line,
+            toc_start=toc_start,
+            toc_end=toc_end,
+        )
+        resolutions.append(resolution)
+        candidate, mode, decision_warnings, needs_review = _select_resolution(
+            resolution,
+            lines=lines,
+            page_by_line=page_by_line,
+            choice=choices.get(spec.chapter_id),
+            manual_line=manual_lines.get(spec.chapter_id),
+        )
+        warnings.extend(decision_warnings)
+        if candidate is None:
+            if not needs_review:
+                missing_top.append(spec.title)
+            continue
+        selected_by_id[spec.chapter_id] = candidate
+        top_nodes.append(_located_from_candidate(candidate, spec.chapter_id, mode))
+        decisions.append(_decision_payload(resolution, candidate, mode))
+
+    finance_root_title = finance_roots[0].title if finance_roots else "财务报告"
+    finance_root_resolution = resolve_anchor(
+        lines,
+        chapter_id="financial_report_root",
+        expected_title=finance_root_title,
+        aliases=aliases_for_title(finance_root_title) + ["财务报告", "财务会计报告"],
+        evidence=finance_roots,
+        page_by_line=page_by_line,
+        toc_start=toc_start,
+        toc_end=toc_end,
+    )
+    finance_root_candidate = finance_root_resolution.selected
+    if finance_root_candidate is None and finance_root_resolution.candidates:
+        finance_root_candidate = finance_root_resolution.candidates[0]
+    finance_root = (
+        _located_from_candidate(
+            finance_root_candidate,
+            "financial_report_root",
+            "auto",
+        )
+        if finance_root_candidate is not None
+        else None
+    )
+    if finance_root is None:
+        warnings.append("无法定位财务报告根章节，财务条目改为全文有界搜索")
+
+    finance_start = finance_root.line_start if finance_root is not None else 1
+    financial_cursor = finance_start
     financial_nodes: list[LocatedNode] = []
-    missing_top_level: list[str] = []
     missing_financial: list[str] = []
-    seen_financial_ids: set[str] = set()
-    fallback_order = 1
-
-    # Depth-0 section chapters (skip 财务报告 parent).
-    for node in outline:
-        if node.depth != 0:
-            continue
-        if "财务报告" in node.title or "财务会计报告" in node.title:
-            continue
-
-        chapter_id = _chapter_id_for_top_level(node.title, fallback_order)
-        fallback_order += 1
-        found = locate_with_page_hint(
+    for spec in FINANCIAL_REPORT_SPECS:
+        chapter_id = spec["chapter_id"]
+        resolution = resolve_anchor(
             lines,
             chapter_id=chapter_id,
-            aliases=_aliases_for_title(node.title),
-            page_0based=node.page,
+            expected_title=spec["aliases"][0],
+            aliases=list(spec["aliases"]),
+            evidence=_financial_evidence(evidence, spec),
+            page_by_line=page_by_line,
             toc_start=toc_start,
             toc_end=toc_end,
-            pass_name="outline_top",
+            search_start=financial_cursor,
         )
-        if found is None:
-            missing_top_level.append(node.title)
-            continue
-        # Prefer bookmark wording when MD title is noisy but keep MD line hit title if close.
-        found.chapter_id = chapter_id
-        top_level_nodes.append(found)
-
-    # Financial report entries: any bookmark under 财务报告 path, or orphan specs.
-    for node in outline:
-        if not _path_under_financial_report(node.path) and node.depth == 0:
-            # Orphan elevated financial titles (rare).
-            if match_financial_spec(node.title) is None:
-                continue
-        elif not _path_under_financial_report(node.path):
-            continue
-
-        spec = match_financial_spec(node.title)
-        if spec is None:
-            continue
-        if spec["chapter_id"] in seen_financial_ids:
-            continue
-
-        found = locate_with_page_hint(
-            lines,
-            chapter_id=spec["chapter_id"],
-            aliases=list(spec["aliases"]) + _aliases_for_title(node.title),
-            page_0based=node.page,
-            toc_start=toc_start,
-            toc_end=toc_end,
-            pass_name="outline_finance",
+        resolutions.append(resolution)
+        candidate, mode, decision_warnings, _needs_review = _select_resolution(
+            resolution,
+            lines=lines,
+            page_by_line=page_by_line,
+            choice=choices.get(chapter_id),
+            manual_line=manual_lines.get(chapter_id),
         )
-        if found is None:
-            missing_financial.append(spec["chapter_id"])
+        warnings.extend(decision_warnings)
+        if candidate is None:
+            missing_financial.append(chapter_id)
             continue
-        found.title = f"财务报告-{strip_heading_prefix(found.title)}"
-        found.chapter_id = spec["chapter_id"]
-        financial_nodes.append(found)
-        seen_financial_ids.add(spec["chapter_id"])
+        selected_by_id[chapter_id] = candidate
+        node = _located_from_candidate(candidate, chapter_id, mode)
+        node.title = f"财务报告-{clean_heading_for_output(node.title)}"
+        financial_nodes.append(node)
+        financial_cursor = max(financial_cursor, candidate.line + 1)
+        decisions.append(_decision_payload(resolution, candidate, mode))
 
-    # Fill financial specs that bookmarks named differently — bounded search after finance root.
-    finance_root_page = None
-    for node in outline:
-        if node.depth == 0 and ("财务报告" in node.title or "财务会计报告" in node.title):
-            finance_root_page = node.page
-            break
-
-    finance_search_start = 1
-    if finance_root_page is not None:
-        root = locate_with_page_hint(
-            lines,
-            chapter_id="financial_report_root",
-            aliases=["财务报告", "财务会计报告", "第十二节 财务报告", "第十节 财务报告"],
-            page_0based=finance_root_page,
-            toc_start=toc_start,
-            toc_end=toc_end,
-            pass_name="outline_finance_root",
+    pending = [
+        resolution
+        for resolution in resolutions
+        if resolution.ambiguous
+        and resolution.chapter_id not in selected_by_id
+        and choices.get(resolution.chapter_id) is None
+        and manual_lines.get(resolution.chapter_id) is None
+    ]
+    if pending:
+        audit.update(
+            {
+                "status": "needs_model_decision",
+                "decisions": decisions,
+                "pending": audit_pending(pending),
+            }
         )
-        if root is not None:
-            finance_search_start = root.line_start
+        return {
+            "status": "needs_model_decision",
+            "fingerprint": fingerprint,
+            "review_packet": build_review_packet(
+                pending,
+                lines,
+                fingerprint=fingerprint,
+                warnings=warnings,
+            ),
+            "audit": audit,
+        }
 
-    for spec in FINANCIAL_REPORT_SPECS:
-        if spec["chapter_id"] in seen_financial_ids:
-            continue
-        found = locate_node(
-            lines,
-            chapter_id=spec["chapter_id"],
-            aliases=spec["aliases"],
-            toc_start=toc_start,
-            toc_end=toc_end,
-            search_start=finance_search_start,
-            search_end=len(lines),
-            pass_name="outline_finance_fill",
-        )
-        if found is None:
-            if spec["chapter_id"] not in missing_financial:
-                missing_financial.append(spec["chapter_id"])
-            continue
-        found.title = f"财务报告-{strip_heading_prefix(found.title)}"
-        financial_nodes.append(found)
-        seen_financial_ids.add(spec["chapter_id"])
-
-    all_top_level = sorted(top_level_nodes + financial_nodes, key=lambda item: item.line_start)
+    all_top_level = sorted(top_nodes + financial_nodes, key=lambda item: item.line_start)
     if len(all_top_level) < MIN_LOCATED_TOP_LEVEL:
         raise RuntimeError(
-            f"书签定位后顶层章节过少（{len(all_top_level)} < {MIN_LOCATED_TOP_LEVEL}）"
+            f"融合定位后顶层章节过少（{len(all_top_level)} < {MIN_LOCATED_TOP_LEVEL}）"
         )
+    seen_lines: dict[int, str] = {}
+    last_line = 0
+    for node in all_top_level:
+        if node.line_start <= last_line:
+            raise RuntimeError(
+                f"章节行号未严格递增: {node.chapter_id} line={node.line_start}"
+            )
+        seen_lines[node.line_start] = node.chapter_id
+        last_line = node.line_start
 
     assign_top_level_line_ends(all_top_level, len(lines))
 
-    # Children: bookmark-first for profile/MDA, else bounded scan; notes always scan.
     for node in all_top_level:
         if is_expandable_profile_or_mda(node.title):
             parent_bookmark = next(
                 (
                     candidate
-                    for candidate in outline
-                    if candidate.depth == 0 and normalize_title_match(candidate.title, node.title)
+                    for candidate in evidence
+                    if candidate.source == "bookmark"
+                    and candidate.depth == 0
+                    and _normalize_title_match(candidate.title, node.title)
                 ),
                 None,
             )
             child_nodes: list[ChapterNode] = []
             if parent_bookmark is not None:
-                bookmarks = _collect_bookmark_children(outline, parent_bookmark.path)
+                bookmarks = _collect_bookmark_children(evidence, parent_bookmark.path)
                 child_nodes = _children_from_bookmarks(
-                    node, bookmarks, lines, toc_start, toc_end
+                    node,
+                    bookmarks,
+                    lines,
+                    page_by_line,
+                    toc_start,
+                    toc_end,
                 )
             if len(child_nodes) < 2:
                 child_nodes = extract_chapter_children(node, lines)
@@ -432,32 +732,57 @@ def build_index(pdf_path: Path, md_path: Path) -> tuple[dict, dict]:
         "chapters": chapters_json,
     }
     summary = {
-        "source": "pdf_outline",
+        "source": "fused_outline",
         "pdf_path": str(pdf_path),
         "md_path": str(md_path),
-        "bookmark_count": len(outline),
-        "found_top_level_chapters": [ch["title"] for ch in chapters_json],
-        "missing_top_level_chapters": missing_top_level,
+        "markdown_page_count": len(page_ranges),
+        "found_top_level_chapters": [chapter["title"] for chapter in chapters_json],
+        "missing_top_level_chapters": missing_top,
         "missing_financial_report_nodes": missing_financial,
     }
-    return output, summary
-
-
-def normalize_title_match(left: str, right: str) -> bool:
-    a = normalize(strip_heading_prefix(left))
-    b = normalize(strip_heading_prefix(right))
-    if not a or not b:
-        return False
-    return a == b or a in b or b in a
+    audit.update(
+        {
+            "status": "ready",
+            "summary": summary,
+            "decisions": decisions,
+        }
+    )
+    return {
+        "status": "ready",
+        "output": output,
+        "summary": summary,
+        "audit": audit,
+    }
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Build annual-report section index from PDF bookmarks mapped to Markdown lines."
+        description=(
+            "Build annual-report section index from fused PDF/Markdown anchors mapped "
+            "to Markdown lines."
+        )
     )
-    parser.add_argument("--pdf", type=Path, required=True, help="Source PDF (for bookmarks)")
+    parser.add_argument("--pdf", type=Path, required=True, help="Source PDF")
     parser.add_argument("--md", type=Path, required=True, help="Converted Markdown report")
     parser.add_argument("--output", type=Path, help="Output .sections.json path")
+    parser.add_argument(
+        "--choice",
+        action="append",
+        default=[],
+        metavar="CHAPTER_ID=CANDIDATE_ID",
+        help="Apply an upper-model candidate choice; repeat for multiple chapters.",
+    )
+    parser.add_argument(
+        "--manual-line",
+        action="append",
+        default=[],
+        metavar="CHAPTER_ID=LINE",
+        help="Use a 1-based Markdown line after model arbitration has failed.",
+    )
+    parser.add_argument(
+        "--expect-fingerprint",
+        help="Require the review packet input fingerprint to still match.",
+    )
     parser.add_argument("--pretty", action="store_true")
     args = parser.parse_args()
 
@@ -469,30 +794,59 @@ def main() -> int:
         return 1
 
     _ensure_package("pymupdf")
+    output_path = args.output or default_output_path(args.md)
+    audit_path = audit_path_for_output(output_path)
 
     try:
-        output_data, summary = build_index(args.pdf, args.md)
-    except Exception as exc:  # noqa: BLE001 — surface as non-zero for skill fallback
-        print(
-            json.dumps(
-                {"error": str(exc), "pdf": str(args.pdf), "md": str(args.md)},
-                ensure_ascii=False,
-                indent=2,
-            )
+        choices = _parse_assignments(args.choice, flag="--choice")
+        manual_lines = _parse_assignments(args.manual_line, flag="--manual-line")
+        result = build_index(
+            args.pdf,
+            args.md,
+            choices=choices,
+            manual_lines=manual_lines,
+            expect_fingerprint=args.expect_fingerprint,
         )
+    except Exception as exc:  # noqa: BLE001
+        failure = {
+            "status": "failed",
+            "error": str(exc),
+            "pdf": str(args.pdf),
+            "md": str(args.md),
+        }
+        try:
+            atomic_write_json(
+                audit_path,
+                {"schema_version": 1, "status": "failed", "error": str(exc)},
+                pretty=args.pretty,
+            )
+        except Exception:
+            pass
+        print(json.dumps(failure, ensure_ascii=False, indent=2 if args.pretty else None))
         return 1
 
-    output_path = args.output or default_output_path(args.md)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(
-        json.dumps(output_data, ensure_ascii=False, indent=2 if args.pretty else None),
-        encoding="utf-8",
-    )
+    if result["status"] == "needs_model_decision":
+        atomic_write_json(audit_path, result["audit"], pretty=args.pretty)
+        print(
+            json.dumps(
+                result["review_packet"],
+                ensure_ascii=False,
+                indent=2 if args.pretty else None,
+            )
+        )
+        return 2
+
+    atomic_write_json(output_path, result["output"], pretty=args.pretty)
+    atomic_write_json(audit_path, result["audit"], pretty=args.pretty)
     print(
         json.dumps(
-            {"output_path": str(output_path), "summary": summary},
+            {
+                "output_path": str(output_path),
+                "audit_path": str(audit_path),
+                "summary": result["summary"],
+            },
             ensure_ascii=False,
-            indent=2,
+            indent=2 if args.pretty else None,
         )
     )
     return 0
