@@ -2,56 +2,30 @@
 {% block title %}工具 — 投研 Agent{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="/static/css/settings.css?v=3">
-<style>
-  .modal.wide { width: 860px; max-width: calc(100vw - 32px); }
-  .param-list { display: flex; flex-direction: column; gap: 10px; }
-  .param-card {
-    display: grid;
-    grid-template-columns: minmax(90px, 1.1fr) 108px 100px minmax(120px, 1.6fr) auto auto;
-    gap: 8px;
-    align-items: center;
-    border: 1px solid #eee;
-    border-radius: 8px;
-    padding: 10px 12px;
-    background: #fafafa;
-  }
-  .param-card > .p-key { grid-column: 1; }
-  .param-card > .p-source { grid-column: 2; }
-  .param-card > .p-type { grid-column: 3; }
-  .param-card > .param-detail { grid-column: 4; min-width: 0; }
-  .param-card > .check-label { grid-column: 5; }
-  .param-card > .btn { grid-column: 6; white-space: nowrap; }
-  .param-card input[type=text],
-  .param-card select {
-    width: 100%;
-    min-width: 0;
-    border: 1px solid #ddd;
-    border-radius: 6px;
-    padding: 8px 10px;
-    font-size: 13px;
-    outline: none;
-    font-family: inherit;
-    background: #fff;
-  }
-  .param-card input:focus,
-  .param-card select:focus { border-color: #1a1a2e; }
-  .param-detail input[hidden],
-  .check-label[hidden] { display: none !important; }
-  .check-label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #555; white-space: nowrap; }
-  .check-label input { width: auto; }
-  .section-gap { margin-top: 20px; }
-</style>
+<link rel="stylesheet" href="/static/css/tools.css?v=1">
 {% endblock %}
 {% block content %}
 <div class="container">
 
+  <header class="tools-header">
+    <h1 class="tools-title">工具</h1>
+    <p class="tools-subtitle">配置 Agent 可调用的检索服务，并查看平台内置能力</p>
+  </header>
+
+  <div id="toolsNotice" class="tools-notice" role="status">
+    <span id="toolsNoticeText"></span>
+    <div class="tools-notice-actions">
+      <button type="button" class="btn btn-ghost btn-sm" id="toolsRetry">重试</button>
+    </div>
+  </div>
+
   <div class="card">
     <div class="card-header">
       <div>
-        <h3>检索配置</h3>
-        <div class="hint">同一套 HTTP 检索模板可以保存多份。每份有自己的名称、地址和请求参数，保存后出现在 Agent 的工具列表里。</div>
+        <h3>HTTP 检索</h3>
+        <div class="tools-section-hint">保存多份检索连接；保存后会出现在 Agent 工具列表</div>
       </div>
-      <button class="btn btn-primary btn-sm" onclick="openModal()">+ 新建</button>
+      <button class="btn btn-primary btn-sm" type="button" onclick="openModal()">新建检索</button>
     </div>
     <div class="card-body">
       <div id="instanceList" class="model-list"></div>
@@ -62,10 +36,13 @@
     <div class="card-header">
       <div>
         <h3>内置工具</h3>
-        <div class="hint">这些工具不需要在这里配置。默认勾选的可在 Agent 配置里取消，其余需要手动勾选。</div>
+        <div class="tools-section-hint">平台自带，无需在此配置；是否启用在 Agent 页勾选</div>
       </div>
     </div>
     <div class="card-body">
+      <div class="tools-filter">
+        <input type="search" id="builtinFilter" placeholder="按名称或说明筛选" autocomplete="off">
+      </div>
       <div id="builtinList" class="model-list"></div>
     </div>
   </div>
@@ -74,7 +51,7 @@
 
 <div class="modal-overlay" id="modalOverlay">
   <div class="modal wide">
-    <div class="modal-title" id="modalTitle">新建检索工具</div>
+    <div class="modal-title" id="modalTitle">新建检索</div>
     <input type="hidden" id="editId">
 
     <div class="form-row">
@@ -89,8 +66,8 @@
     </div>
     <div class="form-row">
       <label>说明 <span class="optional">（可选）</span></label>
-      <input type="text" id="description" placeholder="如：公司年报、半年报数据查询；未指明标的时不要调用">
-      <div class="hint">会作为工具描述发给模型，也显示在 Agent 配置页的工具列表里。用途、调用条件、返回字段含义（哪段是正文、哪些是元信息）都写这里</div>
+      <textarea id="description" placeholder="如：公司年报、半年报数据查询；未指明标的时不要调用"></textarea>
+      <div class="hint">会作为工具描述发给模型。用途、调用条件、返回字段含义都写这里</div>
     </div>
 
     <div class="form-section">连接</div>
@@ -109,12 +86,20 @@
       </div>
     </div>
     <div class="form-row">
-      <button class="btn btn-test btn-sm" type="button" onclick="testConnection()">测试连接</button>
+      <button class="btn btn-test btn-sm" type="button" id="modalTestBtn" onclick="testConnection()">测试连接</button>
       <div class="hint" id="testResult"></div>
     </div>
 
     <div class="form-section">请求参数 <span class="required">*</span></div>
-    <div class="hint" style="margin-bottom:10px;">模型填写的参数会出现在工具说明里。固定值调用时自动带上，模型看不到。</div>
+    <div class="param-legend">模型填写会出现在工具说明里；固定值调用时自动带上，模型不可见。</div>
+    <div class="param-head" aria-hidden="true">
+      <span>参数名</span>
+      <span>来源</span>
+      <span>类型</span>
+      <span>说明 / 固定值</span>
+      <span>必填</span>
+      <span></span>
+    </div>
     <div id="paramList" class="param-list"></div>
     <div style="margin-top:10px;">
       <button class="btn btn-ghost btn-sm" type="button" onclick="addParam()">+ 添加参数</button>
@@ -126,7 +111,9 @@
     </div>
   </div>
 </div>
+
+<div class="tools-toast-host" id="toastHost" aria-live="polite"></div>
 {% endblock %}
 {% block scripts %}
-<script src="/static/js/tools.js?v=8"></script>
+<script src="/static/js/tools.js?v=9"></script>
 {% endblock %}

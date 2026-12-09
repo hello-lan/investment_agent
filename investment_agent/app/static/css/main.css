@@ -209,7 +209,7 @@ body.left-split-resizing {
 .main { flex: var(--layout-main-fr) 1 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; }
 .main.drag-over::after { content: '拖放文件到此处上传'; position: absolute; inset: 0; background: rgba(238,240,247,0.95); border: 2px dashed var(--c-accent); border-radius: var(--r-lg); display: flex; align-items: center; justify-content: center; font-size: var(--fs-lg); color: var(--c-accent-text); font-weight: 500; z-index: 20; pointer-events: none; }
 
-.center-header { position: relative; z-index: 15; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 20px; background: var(--c-surface); border-bottom: 1px solid var(--c-divider); font-size: var(--fs-sm); color: var(--c-text-3); }
+.center-header { position: relative; z-index: 15; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 45px; padding: 0 20px; background: var(--c-surface); border-bottom: 1px solid var(--c-divider); font-size: var(--fs-sm); color: var(--c-text-3); }
 .center-header-main { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 12px; }
 .center-header strong { color: var(--c-text-1); font-weight: 600; }
 .center-header .center-header-meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -345,7 +345,7 @@ body.left-split-resizing {
 }
 
 @media (max-width: 640px) {
-  .center-header { gap: 8px; padding: 8px 12px; }
+  .center-header { gap: 8px; padding: 0 12px; }
   .center-header-main { gap: 8px; }
   .group-members-label-text { display: none; }
   .group-members-trigger { padding-right: 6px; }
