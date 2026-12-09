@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}投研 Agent{% endblock %}
 {% block head %}
-<link rel="stylesheet" href="/static/css/main.css?v=15">
+<link rel="stylesheet" href="/static/css/main.css?v=16">
 {% endblock %}
 {% block content %}
 <div class="layout">
@@ -10,7 +10,7 @@
     <div class="history-panel" id="historyPanel">
       <div class="history-header">
         <span>会话 <span class="count" id="historyCount"></span></span>
-        <button type="button" class="btn-new-session" onclick="newSession()" title="新对话">+</button>
+        <button type="button" class="btn-new-session" onclick="newSession()" title="新会话" aria-label="新会话">+</button>
       </div>
       <div class="history-list" id="historyList">
         <div class="history-empty">选择 Agent 后显示历史会话</div>
@@ -51,8 +51,8 @@
   <main class="main">
     <div class="share-header" id="shareHeader" hidden>
       <button type="button" class="share-cancel" id="shareCancel">取消</button>
-      <div class="share-header-title">选择对话</div>
-      <span class="share-header-spacer" aria-hidden="true"></span>
+      <div class="share-header-title">选择要分享的消息</div>
+      <span class="share-header-esc">Esc 取消</span>
     </div>
     <div class="center-header" id="centerHeader" style="display:none">
       <div class="center-header-main">
@@ -74,9 +74,9 @@
         </div>
       </div>
       <div class="center-header-usage">
-        <span>输入 <strong id="statInput">0</strong></span>
+        <span>输入 Token <strong id="statInput">0</strong></span>
         <span class="center-usage-sep">·</span>
-        <span>输出 <strong id="statOutput">0</strong></span>
+        <span>输出 Token <strong id="statOutput">0</strong></span>
       </div>
       <div class="group-members-panel" id="groupMembersPanel" role="dialog"
         aria-label="群成员" hidden>
@@ -89,21 +89,14 @@
     </div>
     <span id="userMsgCount" hidden>0</span>
     <div class="messages" id="messages">
-      <div id="welcome" class="welcome">
-        <div class="welcome-title">输入股票代码或公司名称，开始分析</div>
-        <div class="welcome-examples">
-          <div class="example-card" onclick="fillExample('分析贵州茅台（600519）的基本面')">分析贵州茅台（600519）的基本面</div>
-          <div class="example-card" onclick="fillExample('对比宁德时代和比亚迪的财务数据')">对比宁德时代和比亚迪的财务数据</div>
-          <div class="example-card" onclick="fillExample('查看招商银行最新估值水平')">查看招商银行最新估值水平</div>
-        </div>
-      </div>
       <button id="btnScrollDown" class="btn-scroll-down" onclick="scrollToBottom(true)" style="display:none">↓ 回到底部</button>
     </div>
     <div class="input-area">
       <div class="composer-stack">
         <div class="composer-toolbar">
           <div class="composer-agents" id="composerAgents" hidden></div>
-          <div class="context-mode-text" id="contextModeLabel">上下文回放 - 可见对话</div>
+          <button type="button" class="context-mode-btn" id="contextModeLabel"
+            onclick="openContextPicker()" title="点击切换上下文">上下文：问答</button>
         </div>
         <div class="composer">
         <div class="composer-attachments" id="composerAttachments" hidden>
@@ -111,23 +104,33 @@
           <button class="btn-clear-file" id="btnClearFile" type="button" onclick="clearFile()" title="移除">移除</button>
         </div>
         <div class="composer-row">
-          <input type="file" id="fileInput" style="display:none" onchange="onFileSelected(event)">
-          <button class="btn-upload" type="button" onclick="triggerFileSelect()" title="上传文件" aria-label="上传文件">
+          <input type="file" id="fileInput" style="display:none" accept=".txt,.md,.pdf,.xlsx,.xls,.docx,.doc,text/plain,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword" onchange="onFileSelected(event)">
+          <button class="btn-upload" type="button" onclick="triggerFileSelect()" title="上传文件（txt/md/pdf/xlsx/docx）" aria-label="上传文件">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
           </button>
           <div class="slash-wrap">
             <div id="slashMenu" class="slash-menu" style="display:none" role="listbox"></div>
-            <textarea id="inputBox" rows="1" placeholder="/ 快捷命令 · @ 引用文件 或 指定成员 · Enter 发送 · Shift+Enter 换行"
+            <textarea id="inputBox" rows="1" placeholder="输入消息，或用 / 与 @…"
               onkeydown="handleKey(event)" oninput="onInputBoxInput(this)"></textarea>
           </div>
           <div class="collab-mode" id="collabMode">
-            <button type="button" class="collab-mode-trigger" id="collabModeTrigger" aria-haspopup="listbox" aria-expanded="false" aria-label="协作模式" onclick="toggleCollabMenu(event)">
-              <span id="collabModeLabel">执行</span>
+            <button type="button" class="collab-mode-trigger" id="collabModeTrigger"
+              aria-haspopup="listbox" aria-expanded="false"
+              aria-label="协作模式：直接执行或先规划"
+              title="协作模式：直接执行或先规划 · Shift+Tab 切换"
+              onclick="toggleCollabMenu(event)">
+              <span id="collabModeLabel">直接执行</span>
               <svg class="collab-mode-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
             </button>
-            <div class="collab-mode-menu" id="collabModeMenu" hidden role="listbox">
-              <button type="button" class="collab-mode-option active" data-mode="agent" role="option" onclick="setCollaborationMode('agent')">执行</button>
-              <button type="button" class="collab-mode-option" data-mode="plan" role="option" onclick="setCollaborationMode('plan')">规划</button>
+            <div class="collab-mode-menu" id="collabModeMenu" hidden role="listbox" aria-label="协作模式">
+              <button type="button" class="collab-mode-option active" data-mode="agent" role="option" aria-selected="true" onclick="setCollaborationMode('agent')">
+                <span class="collab-mode-option-name">直接执行</span>
+                <span class="collab-mode-option-desc">直接调用工具完成任务</span>
+              </button>
+              <button type="button" class="collab-mode-option" data-mode="plan" role="option" aria-selected="false" onclick="setCollaborationMode('plan')">
+                <span class="collab-mode-option-name">先规划</span>
+                <span class="collab-mode-option-desc">先出计划，确认后再执行</span>
+              </button>
             </div>
           </div>
           <button class="btn-stop" id="btnStop" onclick="stopTask()" title="停止" aria-label="停止">
@@ -147,13 +150,13 @@
           <span class="share-dock-icon" aria-hidden="true">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
           </span>
-          <span class="share-dock-label">图片</span>
+          <span class="share-dock-label">导出图片</span>
         </button>
         <button type="button" class="share-dock-btn" id="sharePdfBtn" disabled>
           <span class="share-dock-icon" aria-hidden="true">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M8 13h8M8 17h5"/></svg>
           </span>
-          <span class="share-dock-label">PDF</span>
+          <span class="share-dock-label">导出 PDF</span>
         </button>
       </div>
     </div>
@@ -165,10 +168,10 @@
 <aside class="file-drawer" id="fileDrawer" aria-hidden="true">
   <div class="file-drawer-resizer" id="fileDrawerResizer" title="拖动调整宽度" role="separator" aria-orientation="vertical"></div>
   <div class="file-drawer-header">
-    <button type="button" class="file-drawer-back" id="fileDrawerBack" title="返回" style="display:none">←</button>
+    <button type="button" class="file-drawer-back" id="fileDrawerBack" title="返回" aria-label="返回" style="display:none">←</button>
     <div class="file-drawer-title" id="fileDrawerTitle">文件预览</div>
     <div class="file-drawer-toolbar" id="fileDrawerToolbar" style="display:none"></div>
-    <button type="button" class="file-drawer-close" id="fileDrawerClose" title="关闭">×</button>
+    <button type="button" class="file-drawer-close" id="fileDrawerClose" title="关闭" aria-label="关闭">×</button>
   </div>
   <div class="file-drawer-path" id="fileDrawerPath"></div>
   <div class="file-drawer-body" id="fileDrawerBody"></div>
@@ -181,5 +184,5 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
 <script src="/static/js/md_charts.js?v=4"></script>
-<script src="/static/js/chat.js?v=30"></script>
+<script src="/static/js/chat.js?v=32"></script>
 {% endblock %}

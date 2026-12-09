@@ -57,6 +57,7 @@
   /* Shadows */
   --sh-sm: 0 1px 3px rgba(26,26,46,0.06);
   --sh-md: 0 2px 8px rgba(26,26,46,0.1);
+  --focus-ring: 0 0 0 2px var(--c-surface), 0 0 0 4px var(--c-accent-light);
 
   /* Transitions */
   --ease: 0.15s ease;
@@ -78,6 +79,65 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body { font-family: var(--ff-body); background: var(--c-bg); height: 100vh; display: flex; flex-direction: column; color: var(--c-text-1); -webkit-font-smoothing: antialiased; }
 .layout { display: flex; flex: 1; overflow: hidden; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+:where(
+  button,
+  [role="button"],
+  .example-card,
+  .path-chip,
+  .btn-send,
+  .btn-upload,
+  .btn-stop,
+  .btn-new-session,
+  .files-view-btn,
+  .files-focus-btn,
+  .collab-mode-trigger,
+  .context-mode-btn,
+  .share-cancel,
+  .share-dock-btn,
+  .file-drawer-back,
+  .file-drawer-close,
+  .drawer-download-btn,
+  .btn-copy-msg,
+  .btn-share-msg,
+  .btn-fork-msg,
+  .btn-edit-msg,
+  .btn-download-log
+):focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.app-toast {
+  position: fixed;
+  left: 50%;
+  bottom: max(28px, env(safe-area-inset-bottom, 0px) + 16px);
+  transform: translateX(-50%);
+  z-index: 1200;
+  max-width: min(420px, calc(100vw - 32px));
+  padding: 10px 16px;
+  border-radius: var(--r-lg);
+  background: var(--c-primary);
+  color: #fff;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  box-shadow: var(--sh-md);
+  pointer-events: none;
+}
+.app-toast[hidden] { display: none !important; }
+.app-toast.is-error {
+  background: var(--c-danger);
+}
 
 /* ========================================
    Left Panel — History + Files
@@ -294,6 +354,12 @@ body.left-split-resizing {
 @media (prefers-reduced-motion: reduce) {
   .group-members-trigger,
   .group-members-chevron { transition: none; }
+  .thinking span,
+  .thinking-inline span,
+  .running-spinner,
+  .title-spinner {
+    animation: none !important;
+  }
 }
 
 /* ---- Messages ---- */
@@ -438,6 +504,12 @@ body.left-split-resizing {
 }
 .share-header[hidden] { display: none !important; }
 .share-header-title { text-align: center; font-size: var(--fs-md); font-weight: 600; color: var(--c-text-1); }
+.share-header-esc {
+  justify-self: end;
+  font-size: var(--fs-xs);
+  color: var(--c-text-4);
+  white-space: nowrap;
+}
 .share-cancel {
   justify-self: start;
   border: none;
@@ -747,17 +819,20 @@ body.tree-path-dragging .file-drawer-overlay {
   position: absolute;
   right: 0;
   bottom: calc(100% + 8px);
-  min-width: 96px;
+  min-width: 168px;
   padding: 4px;
   background: var(--c-surface);
   border: 1px solid var(--c-border);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   box-shadow: 0 8px 24px rgba(26, 26, 46, 0.12);
   z-index: 30;
 }
 .collab-mode-menu[hidden] { display: none !important; }
 .collab-mode-option {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
   width: 100%;
   text-align: left;
   border: 0;
@@ -765,22 +840,40 @@ body.tree-path-dragging .file-drawer-overlay {
   color: var(--c-text-1);
   font-size: var(--fs-sm);
   font-family: inherit;
-  padding: 7px 10px;
-  border-radius: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
   cursor: pointer;
+}
+.collab-mode-option-name {
+  font-weight: 500;
+  color: var(--c-text-1);
+}
+.collab-mode-option-desc {
+  font-size: var(--fs-xs);
+  color: var(--c-text-3);
+  line-height: 1.35;
 }
 .collab-mode-option:hover,
 .collab-mode-option.active {
   background: var(--c-primary-light);
 }
-.context-mode-text {
+.context-mode-btn {
   margin: 0 8px 0 auto;
   flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  padding: 4px 8px;
+  border-radius: var(--r-full);
   font-size: var(--fs-sm);
   line-height: 1.4;
   color: var(--c-text-3);
-  pointer-events: none;
+  font-family: inherit;
+  cursor: pointer;
   white-space: nowrap;
+}
+.context-mode-btn:hover {
+  background: var(--c-primary-light);
+  color: var(--c-text-1);
 }
 .plan-card {
   margin-top: 12px;
@@ -1213,6 +1306,19 @@ body.tree-path-dragging .file-drawer-overlay {
 .session-row.active .btn-del {
   opacity: 1;
   pointer-events: auto;
+}
+@media (hover: none) {
+  .session-row .btn-del {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .session-row .sess-meta {
+    opacity: 0;
+    width: 0;
+    overflow: hidden;
+    margin: 0;
+    padding: 0;
+  }
 }
 .session-row .btn-del:hover {
   background: var(--c-danger-bg);
@@ -2057,11 +2163,42 @@ body.file-drawer-resizing iframe {
 /* ========================================
    Welcome
    ======================================== */
-.welcome { text-align: center; margin-top: 12vh; }
-.welcome-title { color: var(--c-text-4); font-size: var(--fs-md); margin-bottom: 20px; font-weight: 400; }
+.welcome { text-align: center; margin-top: 12vh; padding: 0 16px; }
+.welcome-title {
+  color: var(--c-text-2);
+  font-size: var(--fs-lg);
+  margin-bottom: 8px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+.welcome-sub {
+  color: var(--c-text-3);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  margin-bottom: 22px;
+  max-width: 420px;
+  margin-left: auto;
+  margin-right: auto;
+}
 .welcome-examples { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; max-width: 560px; margin: 0 auto; }
-.example-card { background: var(--c-surface); border: 1px solid var(--c-border-light); border-radius: var(--r-md); padding: 10px 16px; font-size: var(--fs-base); color: var(--c-text-3); cursor: pointer; transition: all var(--ease); }
-.example-card:hover { background: var(--c-primary-lighter); border-color: var(--c-accent); color: var(--c-text-1); }
+.example-card {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border-light);
+  border-radius: var(--r-md);
+  padding: 10px 16px;
+  font-size: var(--fs-base);
+  font-family: inherit;
+  color: var(--c-text-1);
+  cursor: pointer;
+  transition: background var(--ease), border-color var(--ease), color var(--ease);
+  text-align: left;
+  line-height: 1.45;
+}
+.example-card:hover {
+  background: var(--c-primary-lighter);
+  border-color: var(--c-accent);
+  color: var(--c-text-1);
+}
 
 /* ---- Inline system messages ---- */
 .msg-error { text-align: center; color: var(--c-danger); font-size: var(--fs-sm); padding: 8px; }
@@ -2088,17 +2225,3 @@ body.file-drawer-resizing iframe {
   border-top-color: var(--c-primary);
 }
 
-/* ========================================
-   Legacy sidebar styles (unused but preserved)
-   ======================================== */
-.sidebar { width: 240px; background: var(--c-surface); border-right: 1px solid var(--c-border); display: flex; flex-direction: column; }
-.sidebar-header { padding: 14px 16px; border-bottom: 1px solid var(--c-border); display: flex; justify-content: space-between; align-items: center; }
-.sidebar-header span { font-weight: 600; font-size: var(--fs-md); }
-.btn-new { background: var(--c-primary); color: #fff; border: none; padding: 6px 12px; border-radius: var(--r-sm); cursor: pointer; font-size: var(--fs-base); transition: background var(--ease); }
-.btn-new:hover { background: var(--c-primary-hover); }
-.session-list { flex: 1; overflow-y: auto; }
-.session-item { padding: 12px 16px; cursor: pointer; border-bottom: 1px solid var(--c-divider); font-size: var(--fs-base); color: var(--c-text-1); transition: background var(--ease); }
-.session-item:hover { background: var(--c-primary-lighter); }
-.session-item.active { background: var(--c-primary-light); }
-.session-item .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.session-item .time { font-size: var(--fs-xs); color: var(--c-text-4); margin-top: 3px; }

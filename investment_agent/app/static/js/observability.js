@@ -34,6 +34,58 @@ function formatFullTime(t) {
   return String(t).replace('T', ' ').slice(0, 19);
 }
 
+function formatRelativeTime(t) {
+  if (!t) return '—';
+  var d = new Date(t);
+  if (isNaN(d.getTime())) return formatTime(t);
+  var diff = Math.max(0, Date.now() - d.getTime());
+  var sec = Math.floor(diff / 1000);
+  if (sec < 45) return '刚刚';
+  if (sec < 3600) return Math.floor(sec / 60) + ' 分钟前';
+  if (sec < 86400) return Math.floor(sec / 3600) + ' 小时前';
+  if (sec < 86400 * 7) return Math.floor(sec / 86400) + ' 天前';
+  return formatTime(t);
+}
+
+function formatCacheHit(ratio) {
+  if (ratio == null || ratio === '') return '-';
+  var n = Number(ratio);
+  if (isNaN(n)) return '-';
+  if (n <= 1) n = n * 100;
+  return n.toFixed(1) + '%';
+}
+
+function sessionDisplayTitle(s) {
+  if (!s) return '-';
+  var title = (s.title || '').trim();
+  return title || shortId(s.session_id);
+}
+
+function showNotice(msg, kind) {
+  var el = document.getElementById('obsNotice');
+  if (!el) return;
+  el.textContent = msg;
+  el.className = 'obs-notice' + (kind ? ' ' + kind : '');
+  el.style.display = '';
+  clearTimeout(showNotice._timer);
+  showNotice._timer = setTimeout(function() {
+    el.style.display = 'none';
+  }, 5000);
+}
+
+function setLastUpdated() {
+  var el = document.getElementById('lastUpdated');
+  if (!el) return;
+  el.textContent = '最后更新 · ' + new Date().toLocaleTimeString();
+  el.title = new Date().toLocaleString();
+}
+
+function isAutoRefreshOn() {
+  var el = document.getElementById('autoRefresh');
+  if (!el) return true;
+  return !!el.checked;
+}
+
 function shortId(id) {
   if (!id) return '-';
   return id.length > 8 ? id.slice(0, 8) + '…' : id;
@@ -196,18 +248,35 @@ function buildQuery(filters) {
 
 // ── Tab switching ──
 
-function switchTab(name) {
+function switchTab(name, opts) {
+  opts = opts || {};
   _activeTab = name;
   document.querySelectorAll('.obs-tab').forEach(function(el) {
-    if (el.dataset.tab === name) el.classList.add('active');
+    var on = el.dataset.tab === name;
+    if (on) el.classList.add('active');
     else el.classList.remove('active');
+    el.setAttribute('aria-selected', on ? 'true' : 'false');
   });
   document.querySelectorAll('.obs-tab-panel').forEach(function(el) {
     if (el.id === 'tab-' + name) el.classList.add('active');
     else el.classList.remove('active');
   });
-  resetTimer();
-  loadData();
+  if (!opts.skipReload) {
+    resetTimer();
+    loadData();
+  }
+}
+
+function jumpToSessionTraces(sessionId) {
+  if (!sessionId) return;
+  document.getElementById('sessionId').value = sessionId;
+  _selectedSessionId = sessionId;
+  _lastTraceTime = null;
+  _prevSessionId = '';
+  switchTab('traces', { skipReload: true });
+  highlightSessionItem(sessionId);
+  resetBackoff();
+  loadSessionList(true);
 }
 
 // ── Data loading router ──
@@ -229,10 +298,10 @@ async function loadData(isManual) {
     if (_activeTab === 'traces') gotNewData = await loadSessionList(isManual);
     else if (_activeTab === 'tokens') gotNewData = await loadTokens();
     else if (_activeTab === 'cost') gotNewData = await loadCost();
-    document.getElementById('lastUpdated').textContent = '最后更新：' + new Date().toLocaleTimeString();
+    setLastUpdated();
   } finally {
     _isLoading = false;
-    if (isManual && btn) { btn.disabled = false; btn.textContent = '立即刷新'; }
+    if (isManual && btn) { btn.disabled = false; btn.textContent = '刷新'; }
   }
 
   // 退避：无新数据 → 间隔翻倍（上限 30s），有新数据 → 重置为 5s
@@ -328,16 +397,20 @@ function renderSessionList() {
   var html = '';
   _sessionListData.forEach(function(s) {
     var isActive = s.session_id === _selectedSessionId;
+    var title = sessionDisplayTitle(s);
     html += '<div class="obs-session-item' + (isActive ? ' active' : '') + '" data-sid="' + esc(s.session_id) + '">';
     html += '<div class="obs-si-top">';
-    html += '<span class="obs-si-id" title="' + esc(s.session_id) + '">' + esc(s.session_id) + '</span>';
-    html += '<button type="button" class="obs-si-export" title="导出该会话链路日志 (JSON)" data-export-sid="' + esc(s.session_id) + '">⬇</button>';
+    html += '<div style="flex:1;min-width:0">';
+    html += '<span class="obs-si-title" title="' + esc(s.title || s.session_id) + '">' + esc(title) + '</span>';
+    html += '<span class="obs-si-id" title="' + esc(s.session_id) + '">' + esc(shortId(s.session_id)) + '</span>';
+    html += '</div>';
+    html += '<button type="button" class="obs-si-export" title="导出该会话链路 JSON" data-export-sid="' + esc(s.session_id) + '">导出</button>';
     html += '</div>';
     html += '<div class="obs-si-meta">';
-    if (s.agent_name) html += '<span class="obs-badge" style="background:#f0fdf4;color:#166534;">' + esc(s.agent_name) + '</span>';
-    html += '<span>📋 ' + s.task_count + '</span>';
-    html += '<span>📝 ' + s.event_count + '</span>';
-    html += '<span>' + formatTime(s.last_seen) + '</span>';
+    if (s.agent_name) html += '<span class="obs-badge obs-badge-agent">' + esc(s.agent_name) + '</span>';
+    html += '<span>' + s.task_count + ' 任务</span>';
+    html += '<span>' + s.event_count + ' 事件</span>';
+    html += '<span title="' + esc(formatFullTime(s.last_seen)) + '">' + esc(formatRelativeTime(s.last_seen)) + '</span>';
     html += '</div></div>';
   });
   elList.innerHTML = html;
@@ -952,7 +1025,7 @@ function renderContextBudget(detailJson) {
   var warnings = Array.isArray(d.warnings) ? d.warnings : [];
 
   var html = '<div class="obs-ctx-card">';
-  html += '<div class="obs-ctx-title">📐 上下文预算</div>';
+  html += '<div class="obs-ctx-title">上下文预算</div>';
   html += '<div class="obs-ctx-grid">';
   html += '<div class="obs-ctx-item"><div class="obs-ctx-value">' + sys + '</div><div class="obs-ctx-label">System</div></div>';
   html += '<div class="obs-ctx-divider"></div>';
@@ -1690,30 +1763,41 @@ function mergeNewTraces(newRows) {
 // ── Token Analysis Rendering ──
 
 function updateSummaryStats(sessions) {
-  var totalInput = 0, totalOutput = 0, totalCost = 0, totalTasks = 0;
+  var totalInput = 0, totalOutput = 0, totalCost = 0, totalTasks = 0, totalCacheRead = 0;
+  var currency = null;
   sessions.forEach(function(s) {
     totalInput += s.total_input_tokens || 0;
     totalOutput += s.total_output_tokens || 0;
     totalCost += s.total_cost_usd || 0;
     totalTasks += s.task_count || 0;
+    totalCacheRead += s.total_cache_read_tokens || 0;
+    if (!currency && s.currency) currency = s.currency;
   });
   document.getElementById('sumSessions').textContent = formatNum(sessions.length);
   document.getElementById('sumInputTokens').textContent = formatNum(totalInput);
   document.getElementById('sumOutputTokens').textContent = formatNum(totalOutput);
-  document.getElementById('sumCost').textContent = formatCost(totalCost);
+  var elCache = document.getElementById('sumCacheRead');
+  if (elCache) elCache.textContent = formatNum(totalCacheRead);
+  document.getElementById('sumCost').textContent = formatCost(totalCost, currency);
   document.getElementById('sumAvgTokens').textContent = totalTasks > 0 ? formatNum(Math.round((totalInput + totalOutput) / totalTasks)) : '-';
 }
 
 function renderSessionTable(sessions) {
   var tbody = document.querySelector('#sessionTable tbody');
   tbody.innerHTML = sessions.map(function(s) {
-    return '<tr>' +
-      '<td style="font-family:monospace;font-weight:500;" title="' + esc(s.session_id) + '">' + esc(shortId(s.session_id)) + '</td>' +
+    return '<tr class="obs-row-link" data-jump-sid="' + esc(s.session_id) + '">' +
+      '<td title="' + esc(s.session_id) + '">' +
+        '<span class="obs-cell-title">' + esc(sessionDisplayTitle(s)) + '</span>' +
+        '<span class="obs-cell-id">' + esc(shortId(s.session_id)) + '</span>' +
+      '</td>' +
       '<td>' + esc(s.agent_name || '-') + '</td>' +
       '<td>' + s.task_count + '</td>' +
-      '<td style="text-align:right">' + formatNum(s.total_input_tokens) + '</td>' +
-      '<td style="text-align:right">' + formatNum(s.total_output_tokens) + '</td>' +
-      '<td style="text-align:right">' + formatCost(s.total_cost_usd, s.currency) + '</td>' +
+      '<td class="num">' + formatNum(s.total_input_tokens) + '</td>' +
+      '<td class="num">' + formatNum(s.total_output_tokens) + '</td>' +
+      '<td class="num">' + formatNum(s.total_cache_read_tokens || 0) + '</td>' +
+      '<td class="num">' + formatNum(s.total_cache_creation_tokens || 0) + '</td>' +
+      '<td class="num">' + formatCacheHit(s.cache_hit_ratio) + '</td>' +
+      '<td class="num">' + formatCost(s.total_cost_usd, s.currency) + '</td>' +
       '<td style="font-size:11px;">' + formatTime(s.first_seen) + ' ~ ' + formatTime(s.last_seen) + '</td>' +
       '<td>' + esc(s.models || '') + '</td>' +
       '</tr>';
@@ -1721,13 +1805,13 @@ function renderSessionTable(sessions) {
 }
 
 function populateComparisonDropdowns(sessions) {
-  var html = '<option value="">-- 选择会话 A --</option>';
+  var html = '<option value="">选择会话 A</option>';
   sessions.forEach(function(s) {
-    var parts = [shortId(s.session_id)];
+    var parts = [sessionDisplayTitle(s)];
     if (s.agent_name) parts.push(s.agent_name);
-    parts.push(s.task_count + ' tasks');
-    parts.push(s.models || '');
-    var label = parts.join(' — ');
+    parts.push(s.task_count + ' 任务');
+    if (s.models) parts.push(s.models);
+    var label = parts.join(' · ');
     html += '<option value="' + esc(s.session_id) + '">' + esc(label) + '</option>';
   });
   var selA = document.getElementById('compareSessionA');
@@ -1735,7 +1819,7 @@ function populateComparisonDropdowns(sessions) {
   var curA = selA.value;
   var curB = selB.value;
   selA.innerHTML = html;
-  selB.innerHTML = html.replace(/会话 A/g, '会话 B');
+  selB.innerHTML = html.replace(/选择会话 A/g, '选择会话 B');
   if (curA) selA.value = curA;
   if (curB) selB.value = curB;
 }
@@ -1748,7 +1832,7 @@ async function loadComparison() {
   var container = document.getElementById('comparisonResult');
   if (!idA || !idB) { container.innerHTML = ''; return; }
   if (idA === idB) {
-    container.innerHTML = '<div style="color:#e65100;font-size:13px;padding:12px 0;">需要两个不同的会话才能对比</div>';
+    container.innerHTML = '<div class="obs-empty" style="padding:20px 0;">请选择两个不同的会话再对比</div>';
     return;
   }
 
@@ -1768,7 +1852,7 @@ async function loadComparison() {
       renderTokenBars(metaA, metaB, tasksA, tasksB);
     }
   } catch (e) {
-    container.innerHTML = '<div class="obs-error" style="display:block;">对比加载失败：' + esc(e.message) + '</div>';
+    container.innerHTML = '<div class="obs-error" style="display:block;">对比加载失败：' + esc(e.message) + '，可稍后重试</div>';
   }
 }
 
@@ -1778,22 +1862,46 @@ function renderComparison(tasksA, tasksB) {
   tasksA.forEach(function(t) { totalInA += t.input_tokens || 0; totalOutA += t.output_tokens || 0; totalCostA += t.cost_usd || 0; });
   tasksB.forEach(function(t) { totalInB += t.input_tokens || 0; totalOutB += t.output_tokens || 0; totalCostB += t.cost_usd || 0; });
 
+  var cacheReadA = 0, cacheReadB = 0, cacheCreateA = 0, cacheCreateB = 0;
+  tasksA.forEach(function(t) {
+    cacheReadA += t.cache_read_tokens || 0;
+    cacheCreateA += t.cache_creation_tokens || 0;
+  });
+  tasksB.forEach(function(t) {
+    cacheReadB += t.cache_read_tokens || 0;
+    cacheCreateB += t.cache_creation_tokens || 0;
+  });
+  var hitA = (cacheReadA + cacheCreateA) > 0 ? cacheReadA / (cacheReadA + cacheCreateA) : 0;
+  var hitB = (cacheReadB + cacheCreateB) > 0 ? cacheReadB / (cacheReadB + cacheCreateB) : 0;
+
   var rows = [
     { label: '任务数', valA: tasksA.length, valB: tasksB.length, fmt: 'num' },
-    { label: '总输入 Token', valA: totalInA, valB: totalInB, fmt: 'num' },
-    { label: '总输出 Token', valA: totalOutA, valB: totalOutB, fmt: 'num' },
+    { label: '输入 Token', valA: totalInA, valB: totalInB, fmt: 'num' },
+    { label: '输出 Token', valA: totalOutA, valB: totalOutB, fmt: 'num' },
     { label: '总 Token', valA: totalInA + totalOutA, valB: totalInB + totalOutB, fmt: 'num' },
-    { label: '平均输入/任务', valA: tasksA.length ? totalInA / tasksA.length : 0, valB: tasksB.length ? totalInB / tasksB.length : 0, fmt: 'num' },
-    { label: '平均输出/任务', valA: tasksA.length ? totalOutA / tasksA.length : 0, valB: tasksB.length ? totalOutB / tasksB.length : 0, fmt: 'num' },
-    { label: '总费用 USD', valA: totalCostA, valB: totalCostB, fmt: 'cost' },
-    { label: '平均费用/任务', valA: tasksA.length ? totalCostA / tasksA.length : 0, valB: tasksB.length ? totalCostB / tasksB.length : 0, fmt: 'cost' },
+    { label: 'Cache 读取', valA: cacheReadA, valB: cacheReadB, fmt: 'num' },
+    { label: 'Cache 写入', valA: cacheCreateA, valB: cacheCreateB, fmt: 'num' },
+    { label: '命中率', valA: hitA * 100, valB: hitB * 100, fmt: 'pct' },
+    { label: '平均输入 / 任务', valA: tasksA.length ? totalInA / tasksA.length : 0, valB: tasksB.length ? totalInB / tasksB.length : 0, fmt: 'num' },
+    { label: '平均输出 / 任务', valA: tasksA.length ? totalOutA / tasksA.length : 0, valB: tasksB.length ? totalOutB / tasksB.length : 0, fmt: 'num' },
+    { label: '总费用', valA: totalCostA, valB: totalCostB, fmt: 'cost' },
+    { label: '平均费用 / 任务', valA: tasksA.length ? totalCostA / tasksA.length : 0, valB: tasksB.length ? totalCostB / tasksB.length : 0, fmt: 'cost' },
   ];
 
   var html = '<table class="obs-cmp-table"><thead><tr>' +
     '<th>指标</th><th>会话 A</th><th>会话 B</th><th>差异</th></tr></thead><tbody>';
   rows.forEach(function(r) {
-    var aStr = r.fmt === 'cost' ? formatCost(r.valA) : formatNum(Math.round(r.valA));
-    var bStr = r.fmt === 'cost' ? formatCost(r.valB) : formatNum(Math.round(r.valB));
+    var aStr, bStr;
+    if (r.fmt === 'cost') {
+      aStr = formatCost(r.valA);
+      bStr = formatCost(r.valB);
+    } else if (r.fmt === 'pct') {
+      aStr = Number(r.valA).toFixed(1) + '%';
+      bStr = Number(r.valB).toFixed(1) + '%';
+    } else {
+      aStr = formatNum(Math.round(r.valA));
+      bStr = formatNum(Math.round(r.valB));
+    }
     var delta = calcDelta(r.valA, r.valB, r.fmt);
     html += '<tr><td class="obs-cmp-label">' + esc(r.label) + '</td>' +
       '<td class="obs-cmp-col-a">' + aStr + '</td>' +
@@ -1806,16 +1914,19 @@ function renderComparison(tasksA, tasksB) {
 }
 
 function calcDelta(valA, valB, fmt) {
-  if (valA == null || valB == null) return '<span class="obs-delta" style="color:#888;">--</span>';
+  if (valA == null || valB == null) return '<span class="obs-delta" style="color:var(--c-text-4);">--</span>';
   var diff = valB - valA;
-  if (Math.abs(diff) < 0.0001 && valA === 0) return '<span class="obs-delta" style="color:#888;">--</span>';
+  if (Math.abs(diff) < 0.0001 && valA === 0) return '<span class="obs-delta" style="color:var(--c-text-4);">--</span>';
   var pct = valA !== 0 ? (diff / valA) * 100 : (diff > 0 ? 100 : -100);
   var absPct = Math.abs(pct);
-  var diffStr = fmt === 'cost' ? formatCost(diff) : formatNum(Math.round(diff));
+  var diffStr;
+  if (fmt === 'cost') diffStr = formatCost(diff);
+  else if (fmt === 'pct') diffStr = Number(diff).toFixed(1) + '%';
+  else diffStr = formatNum(Math.round(diff));
   var sign = diff > 0 ? '+' : '';
   // For tokens/cost: decrease (diff < 0) is good (green), increase is bad (red)
   var cls = diff < 0 ? 'pos' : (diff > 0 ? 'neg' : '');
-  if (!cls) return '<span class="obs-delta" style="color:#888;">--</span>';
+  if (!cls) return '<span class="obs-delta" style="color:var(--c-text-4);">--</span>';
   return '<span class="obs-delta ' + cls + '">' + sign + diffStr + '</span>' +
     '<span class="obs-delta-pct ' + cls + '">(' + sign + absPct.toFixed(1) + '%)</span>';
 }
@@ -1826,12 +1937,12 @@ function renderTokenBars(metaA, metaB, tasksA, tasksB) {
 
   html += '<div style="margin-top:18px;"><h4 style="font-size:13px;margin-bottom:10px;">Token 分布对比</h4>';
   html += '<div class="obs-legend">';
-  html += '<span><span class="obs-swatch" style="background:#1a1a2e;"></span> 输入</span>';
-  html += '<span><span class="obs-swatch" style="background:#90caf9;"></span> 输出</span>';
+  html += '<span><span class="obs-swatch" style="background:var(--c-primary);"></span> 输入</span>';
+  html += '<span><span class="obs-swatch" style="background:var(--c-accent);"></span> 输出</span>';
   html += '</div>';
 
   // Session A bars
-  html += '<div style="font-size:12px;font-weight:500;margin-bottom:6px;color:#666;">会话 A: ' + esc(shortId(metaA.session_id)) + '</div>';
+  html += '<div style="font-size:12px;font-weight:500;margin-bottom:6px;color:var(--c-text-2);">会话 A · ' + esc(sessionDisplayTitle(metaA)) + '</div>';
   var maxVal = 0;
   var allTasks = tasksA.concat(tasksB);
   allTasks.forEach(function(t) {
@@ -1844,7 +1955,7 @@ function renderTokenBars(metaA, metaB, tasksA, tasksB) {
     html += renderBarRow('任务 ' + (i + 1), t.input_tokens || 0, t.output_tokens || 0, maxVal);
   });
 
-  html += '<div style="font-size:12px;font-weight:500;margin:14px 0 6px;color:#666;">会话 B: ' + esc(shortId(metaB.session_id)) + '</div>';
+  html += '<div style="font-size:12px;font-weight:500;margin:14px 0 6px;color:var(--c-text-2);">会话 B · ' + esc(sessionDisplayTitle(metaB)) + '</div>';
   tasksB.forEach(function(t, i) {
     html += renderBarRow('任务 ' + (i + 1), t.input_tokens || 0, t.output_tokens || 0, maxVal);
   });
@@ -1870,15 +1981,20 @@ function renderBarRow(label, inTok, outTok, maxVal) {
 
 function buildCostRows(rows) {
   return rows.map(function(r) {
-    return '<tr data-cost-id="' + esc(r.id) + '">' +
+    return '<tr class="obs-row-link" data-cost-id="' + esc(r.id) + '" data-jump-sid="' + esc(r.session_id) + '">' +
       '<td style="font-size:11px;">' + esc(formatFullTime(r.created_at)) + '</td>' +
-      '<td style="font-family:monospace;" title="' + esc(r.session_id) + '">' + esc(shortId(r.session_id)) + '</td>' +
+      '<td title="' + esc(r.session_id) + '">' +
+        '<span class="obs-cell-id" style="margin:0;color:var(--c-text-1);">' + esc(shortId(r.session_id)) + '</span>' +
+      '</td>' +
       '<td>' + esc(r.agent_name || '-') + '</td>' +
-      '<td style="font-family:monospace;" title="' + esc(r.task_id) + '">' + esc(shortId(r.task_id)) + '</td>' +
+      '<td style="font-family:var(--ff-mono);" title="' + esc(r.task_id) + '">' + esc(shortId(r.task_id)) + '</td>' +
       '<td>' + esc(r.model) + '</td>' +
-      '<td style="text-align:right">' + formatNum(r.input_tokens) + '</td>' +
-      '<td style="text-align:right">' + formatNum(r.output_tokens) + '</td>' +
-      '<td style="text-align:right">' + formatCost(r.cost_usd, r.currency) + '</td>' +
+      '<td class="num">' + formatNum(r.input_tokens) + '</td>' +
+      '<td class="num">' + formatNum(r.output_tokens) + '</td>' +
+      '<td class="num">' + formatNum(r.cache_read_tokens || 0) + '</td>' +
+      '<td class="num">' + formatNum(r.cache_creation_tokens || 0) + '</td>' +
+      '<td class="num">' + formatCacheHit(r.cache_hit_ratio) + '</td>' +
+      '<td class="num">' + formatCost(r.cost_usd, r.currency) + '</td>' +
       '</tr>';
   }).join('');
 }
@@ -1892,8 +2008,7 @@ function renderCostTable(rows) {
 
 function scheduleRefresh() {
   if (_timer) { clearTimeout(_timer); _timer = null; }
-  var auto = document.getElementById('autoRefresh').value;
-  if (auto === 'on') {
+  if (isAutoRefreshOn()) {
     _timer = setTimeout(function() { loadData(false); }, _refreshInterval);
   }
 }
@@ -1909,6 +2024,42 @@ function resetTimer() {
   scheduleRefresh();
 }
 
+async function runCleanup() {
+  var btn = document.getElementById('btnCleanupConfirm');
+  if (btn) { btn.disabled = true; btn.textContent = '清理中…'; }
+  try {
+    var resp = await fetch('/api/observability/cleanup?trace_days=30&cost_days=90', { method: 'POST' });
+    if (!resp.ok) {
+      var errBody = {};
+      try { errBody = await resp.json(); } catch (e) {}
+      throw new Error(errBody.detail || ('HTTP ' + resp.status));
+    }
+    var result = await resp.json();
+    var msg = '已清理：链路 ' + (result.trace_deleted || 0) + ' 条，费用 ' + (result.cost_deleted || 0) + ' 条';
+    showNotice(msg, 'ok');
+    _lastTraceTime = null;
+    _lastCostTime = null;
+    _selectedSessionId = '';
+    resetBackoff();
+    await loadData(true);
+  } catch (e) {
+    showNotice('清理失败：' + (e.message || e) + '，可稍后重试', 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '确认清理'; }
+  }
+}
+
+function locateSessionFromInput() {
+  var val = document.getElementById('sessionId').value.trim();
+  if (!val) return;
+  _selectedSessionId = val;
+  _lastTraceTime = null;
+  if (_activeTab !== 'traces') switchTab('traces', { skipReload: true });
+  highlightSessionItem(val);
+  resetBackoff();
+  loadTraces();
+}
+
 // ── Init ──
 
 function init() {
@@ -1921,16 +2072,30 @@ function init() {
       loadData(true);
     });
     document.getElementById('autoRefresh').addEventListener('change', resetTimer);
-    document.getElementById('sessionId').addEventListener('change', function() {
-      var val = this.value.trim();
-      if (val) {
-        _selectedSessionId = val;
-        _lastTraceTime = null;
-        highlightSessionItem(val);
-        resetBackoff();
-        loadTraces();
+
+    var cleanupDialog = document.getElementById('cleanupDialog');
+    var btnCleanup = document.getElementById('btnCleanup');
+    if (btnCleanup && cleanupDialog) {
+      btnCleanup.addEventListener('click', function() {
+        if (typeof cleanupDialog.showModal === 'function') cleanupDialog.showModal();
+        else if (window.confirm('将删除超过保留期的链路（30 天）与费用（90 天）记录，不可恢复。继续？')) {
+          runCleanup();
+        }
+      });
+      cleanupDialog.addEventListener('close', function() {
+        if (cleanupDialog.returnValue === 'confirm') runCleanup();
+      });
+    }
+
+    var sessionInput = document.getElementById('sessionId');
+    sessionInput.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        locateSessionFromInput();
       }
     });
+    sessionInput.addEventListener('change', locateSessionFromInput);
+
     document.getElementById('taskId').addEventListener('change', function() {
       resetBackoff();
       if (_selectedSessionId) { _lastTraceTime = null; loadTraces(); }
@@ -1950,6 +2115,23 @@ function init() {
         selectSession(item.dataset.sid);
       }
     });
+
+    // Token / 费用表：点击会话跳到链路
+    var sessionTable = document.getElementById('sessionTable');
+    if (sessionTable) {
+      sessionTable.addEventListener('click', function(e) {
+        var row = e.target.closest('tr[data-jump-sid]');
+        if (row && row.dataset.jumpSid) jumpToSessionTraces(row.dataset.jumpSid);
+      });
+    }
+    var costTable = document.getElementById('costTable');
+    if (costTable) {
+      costTable.addEventListener('click', function(e) {
+        var row = e.target.closest('tr[data-jump-sid]');
+        if (row && row.dataset.jumpSid) jumpToSessionTraces(row.dataset.jumpSid);
+      });
+    }
+
     var selA = document.getElementById('compareSessionA');
     var selB = document.getElementById('compareSessionB');
     if (selA) selA.addEventListener('change', loadComparison);

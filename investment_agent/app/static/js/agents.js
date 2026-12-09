@@ -182,7 +182,9 @@ async function loadAgentsCatalog() {
   return availableAgents;
 }
 
-function switchPage(page) {
+function switchPage(page, {updateHash = true} = {}) {
+  const allowed = new Set(['agents', 'subagents', 'groups']);
+  if (!allowed.has(page)) page = 'agents';
   document.querySelectorAll('.page-tab').forEach(b => {
     b.classList.toggle('active', b.dataset.page === page);
   });
@@ -191,6 +193,80 @@ function switchPage(page) {
   document.getElementById('pageGroups').classList.toggle('active', page === 'groups');
   if (page === 'subagents') loadSubagentGrid();
   if (page === 'groups') loadGroupGrid();
+  if (updateHash) {
+    const url = new URL(location.href);
+    if (page === 'agents') url.hash = '';
+    else url.hash = page;
+    history.replaceState(null, '', url.pathname + url.search + url.hash);
+  }
+}
+
+function pageFromHash() {
+  const h = (location.hash || '').replace(/^#/, '');
+  if (h === 'subagents' || h === 'groups') return h;
+  return 'agents';
+}
+
+function emptyState(title, desc, actionLabel, actionFn) {
+  return `<div class="empty">
+    <div class="empty-title">${esc(title)}</div>
+    <div class="empty-desc">${esc(desc)}</div>
+    <button type="button" class="btn btn-primary" onclick="${actionFn}()">${esc(actionLabel)}</button>
+  </div>`;
+}
+
+function clearFieldError(rowId, errorId) {
+  const row = document.getElementById(rowId);
+  const err = document.getElementById(errorId);
+  if (row) row.classList.remove('has-error');
+  if (err) err.classList.add('hidden');
+}
+
+function showFieldError(rowId, errorId, message, focusId) {
+  const row = document.getElementById(rowId);
+  const err = document.getElementById(errorId);
+  if (row) row.classList.add('has-error');
+  if (err) {
+    if (message) err.textContent = message;
+    err.classList.remove('hidden');
+  }
+  const focusEl = focusId ? document.getElementById(focusId) : null;
+  if (focusEl) focusEl.focus();
+}
+
+function isAnyModalOpen() {
+  return !!document.querySelector('.modal-overlay.open');
+}
+
+function closeTopModal() {
+  if (document.getElementById('groupModalOverlay')?.classList.contains('open')) {
+    closeGroupModal();
+    return;
+  }
+  if (document.getElementById('subagentModalOverlay')?.classList.contains('open')) {
+    closeSubagentModal();
+    return;
+  }
+  if (document.getElementById('modalOverlay')?.classList.contains('open')) {
+    closeModal();
+  }
+}
+
+function bindModalChrome() {
+  document.querySelectorAll('.modal-overlay').forEach(overlay => {
+    overlay.addEventListener('click', (e) => {
+      if (e.target !== overlay) return;
+      if (overlay.id === 'modalOverlay') closeModal();
+      else if (overlay.id === 'subagentModalOverlay') closeSubagentModal();
+      else if (overlay.id === 'groupModalOverlay') closeGroupModal();
+    });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isAnyModalOpen()) {
+      e.preventDefault();
+      closeTopModal();
+    }
+  });
 }
 
 async function loadAgents(){
@@ -202,30 +278,39 @@ async function loadAgents(){
   availableAgents = agents;
   const grid = document.getElementById('agentGrid');
   if(!agents.length){
-    grid.innerHTML='<div class="empty">暂无 Agent，点击右上角新建</div>';
+    grid.innerHTML = emptyState('暂无 Agent', '创建后可在聊天中选择使用', '+ 新建 Agent', 'openModal');
     return;
   }
-  grid.innerHTML = agents.map(a => `
-    <div class="agent-card">
-      <div class="agent-card-head">
-        <img class="agent-card-avatar" src="${esc(agentAvatarSrc(a))}" alt="" onerror="this.onerror=null;this.src='${DEFAULT_AGENT_AVATAR}'">
-        <h3>${esc(a.name)}${a.show_in_composer ? '<span class="agent-shortcut-tag">快捷</span>' : ''}</h3>
+  grid.innerHTML = agents.map(a => {
+    const desc = a.description || '暂无描述';
+    const id = esc(a.id);
+    return `
+    <div class="sa-row" role="button" tabindex="0" onclick="editAgent('${id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();editAgent('${id}')}">
+      <div class="sa-row-main">
+        <div class="sa-row-head">
+          <img class="sa-row-avatar" src="${esc(agentAvatarSrc(a))}" alt="" onerror="this.onerror=null;this.src='${DEFAULT_AGENT_AVATAR}'">
+          <div class="sa-row-title">${esc(a.name)}${a.show_in_composer ? '<span class="agent-shortcut-tag">快捷</span>' : ''}</div>
+        </div>
+        <div class="sa-row-desc" title="${esc(desc)}">${esc(desc)}</div>
+        <div class="sa-row-meta">
+          <span>模型 ${esc(modelNameById(a.model_id))}</span>
+          <span>Subagent ${normalizeList(a.subagents).length}</span>
+        </div>
       </div>
-      <div class="desc">${esc(a.description||'暂无描述')}</div>
-      <div class="meta">模型：${esc(modelNameById(a.model_id))} · Subagent：${normalizeList(a.subagents).length}</div>
-      <div class="actions">
-        <button class="btn btn-primary btn-sm" onclick="editAgent('${a.id}')">编辑</button>
-        <button class="btn btn-danger btn-sm" onclick="deleteAgent('${a.id}')">删除</button>
-        <button class="btn btn-success btn-sm" onclick="location.href='/?agent=${a.id}'">对话</button>
+      <div class="actions" onclick="event.stopPropagation()">
+        <button type="button" class="btn btn-primary btn-sm" onclick="editAgent('${id}')">编辑</button>
+        <button type="button" class="btn btn-danger btn-sm" onclick="deleteAgent('${id}')">删除</button>
+        <button type="button" class="btn btn-success btn-sm" onclick="location.href='/?agent=${id}'">对话</button>
       </div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
 }
 
 async function loadSubagentGrid() {
   await Promise.all([loadModels(), loadSkillsCatalog(), loadToolsCatalog(), loadSubagentsCatalog()]);
   const grid = document.getElementById('subagentGrid');
   if (!availableSubagents.length) {
-    grid.innerHTML = '<div class="empty">暂无 Subagent，点击右上角新建</div>';
+    grid.innerHTML = emptyState('暂无 Subagent', '创建后可挂载到 Agent，由主模型按需委派', '+ 新建 Subagent', 'openSubagentModal');
     return;
   }
   grid.innerHTML = availableSubagents.map(s => {
@@ -237,13 +322,14 @@ async function loadSubagentGrid() {
     const builtinTag = s.builtin
       ? '<span class="skill-type-tag builtin">内置</span>'
       : '';
+    const rowOpen = s.builtin ? `viewSubagentMarkdown('${idAttr}')` : `editSubagent('${idAttr}')`;
     const actions = s.builtin
-      ? `<button class="btn-ghost" onclick="viewSubagentMarkdown('${idAttr}')">查看</button>`
-      : `<button class="btn-ghost" onclick="viewSubagentMarkdown('${idAttr}')">Markdown</button>
-         <button class="btn btn-primary btn-sm" onclick="editSubagent('${idAttr}')">编辑</button>
-         <button class="btn btn-danger btn-sm" onclick="deleteSubagent('${idAttr}')">删除</button>`;
+      ? `<button type="button" class="btn-ghost" onclick="viewSubagentMarkdown('${idAttr}')">查看</button>`
+      : `<button type="button" class="btn-ghost" onclick="viewSubagentMarkdown('${idAttr}')">Markdown</button>
+         <button type="button" class="btn btn-primary btn-sm" onclick="editSubagent('${idAttr}')">编辑</button>
+         <button type="button" class="btn btn-danger btn-sm" onclick="deleteSubagent('${idAttr}')">删除</button>`;
     return `
-    <div class="sa-row">
+    <div class="sa-row" role="button" tabindex="0" onclick="${rowOpen}" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();${rowOpen}}">
       <div class="sa-row-main">
         <div class="sa-row-title">${builtinTag}${esc(s.name)}</div>
         <div class="sa-row-desc" title="${esc(s.description || '')}">${esc(s.description || '暂无描述')}</div>
@@ -254,7 +340,7 @@ async function loadSubagentGrid() {
           ${toolPreview}
         </div>
       </div>
-      <div class="actions">${actions}</div>
+      <div class="actions" onclick="event.stopPropagation()">${actions}</div>
     </div>`;
   }).join('');
 }
@@ -680,6 +766,7 @@ function openModal(agent){
   if (avatarInput) avatarInput.value = '';
   showAvatarPreview(agentAvatarSrc(agent));
   document.getElementById('agentName').value = agent?.name || '';
+  clearFieldError('agentNameRow', 'agentNameError');
   document.getElementById('agentDesc').value = agent?.description || '';
   document.getElementById('agentShowInComposer').checked = !!agent?.show_in_composer;
   document.getElementById('agentComposerSort').value = agent?.composer_sort ?? 0;
@@ -696,6 +783,8 @@ function openModal(agent){
   renderMountedSubagentOptions(normalizeList(agent?.subagents));
   switchTab('skills');
   switchCtxTab('preflight');
+  const advanced = document.getElementById('agentAdvancedConfig');
+  if (advanced) advanced.open = false;
   document.getElementById('modalOverlay').classList.add('open');
 }
 
@@ -718,7 +807,7 @@ async function editAgent(id){
 }
 
 async function deleteAgent(id){
-  if(!confirm('确认删除该 Agent？')) return;
+  if(!confirm('确认删除该 Agent？删除后不可恢复。')) return;
   await fetch(`/api/agents/${id}`, {method:'DELETE'});
   loadAgents();
 }
@@ -726,7 +815,11 @@ async function deleteAgent(id){
 async function saveAgent(){
   const id = document.getElementById('agentId').value;
   const name = document.getElementById('agentName').value.trim();
-  if(!name){alert('请输入 Agent 名称'); return;}
+  clearFieldError('agentNameRow', 'agentNameError');
+  if (!name) {
+    showFieldError('agentNameRow', 'agentNameError', '请输入名称', 'agentName');
+    return;
+  }
 
   const ctxSysBudget = toNullableInt(document.getElementById('agentCtxSystemBudget').value);
 
@@ -1023,6 +1116,9 @@ function openSubagentModal(item, {view = 'form'} = {}) {
     document.getElementById('subagentModalTitle').textContent = item?.id ? '编辑 Subagent' : '新建 Subagent';
   }
   applySubagentForm(item || {});
+  clearFieldError('subagentNameRow', 'subagentNameError');
+  clearFieldError('subagentDescRow', 'subagentDescError');
+  clearFieldError('subagentPromptRow', 'subagentPromptError');
   document.getElementById('subagentMarkdown').value = formatSubagentMarkdown(item || {});
   setSaModalReadonly(isBuiltin);
   saCurrentView = view === 'markdown' ? 'markdown' : 'form';
@@ -1059,7 +1155,7 @@ async function viewSubagentMarkdown(id) {
 }
 
 async function deleteSubagent(id) {
-  if (!confirm('确认删除该 Subagent？')) return;
+  if (!confirm('确认删除该 Subagent？删除后不可恢复。')) return;
   const resp = await fetch(subagentApiPath(id), {method: 'DELETE'});
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
@@ -1093,9 +1189,21 @@ async function saveSubagent() {
     alert('内置 Subagent 不可保存');
     return;
   }
-  if (!data.name) { alert('请输入名称'); return; }
-  if (!data.description) { alert('请输入描述（父 Agent 靠它判断何时委派）'); return; }
-  if (!data.system_prompt.trim()) { alert('请输入系统提示词'); return; }
+  clearFieldError('subagentNameRow', 'subagentNameError');
+  clearFieldError('subagentDescRow', 'subagentDescError');
+  clearFieldError('subagentPromptRow', 'subagentPromptError');
+  if (!data.name) {
+    showFieldError('subagentNameRow', 'subagentNameError', '请输入名称', 'subagentName');
+    return;
+  }
+  if (!data.description) {
+    showFieldError('subagentDescRow', 'subagentDescError', '请输入描述（父 Agent 靠它判断何时委派）', 'subagentDesc');
+    return;
+  }
+  if (!data.system_prompt.trim()) {
+    showFieldError('subagentPromptRow', 'subagentPromptError', '请输入系统提示词', 'subagentPrompt');
+    return;
+  }
 
   const body = {
     name: data.name,
@@ -1262,7 +1370,7 @@ async function loadGroupGrid() {
     groups = [];
   }
   if (!groups.length) {
-    grid.innerHTML = '<div class="empty">暂无群聊，点击右上角新建</div>';
+    grid.innerHTML = emptyState('暂无群聊', '把多个 Agent 组成圆桌，由主持人按描述路由', '+ 新建群聊', 'openGroupModal');
     return;
   }
   const agentName = (id) => {
@@ -1282,8 +1390,9 @@ async function loadGroupGrid() {
     const shortcutTag = g.show_in_composer
       ? '<span class="agent-shortcut-tag">快捷</span>'
       : '';
+    const gid = esc(g.id);
     return `
-    <div class="sa-row">
+    <div class="sa-row" role="button" tabindex="0" onclick="editGroup('${gid}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();editGroup('${gid}')}">
       <div class="sa-row-main">
         <div class="sa-row-head">
           <img class="sa-row-avatar" alt="" src="${esc(groupAvatarSrc(g))}" onerror="this.onerror=null;this.src='${DEFAULT_GROUP_AVATAR}'">
@@ -1300,10 +1409,10 @@ async function loadGroupGrid() {
           ${memberPreview}
         </div>
       </div>
-      <div class="actions">
-        <button class="btn btn-primary btn-sm" onclick="editGroup('${esc(g.id)}')">编辑</button>
-        <button class="btn btn-danger btn-sm" onclick="deleteGroup('${esc(g.id)}')">删除</button>
-        <button class="btn btn-success btn-sm" onclick="location.href='/?group=${esc(g.id)}'">对话</button>
+      <div class="actions" onclick="event.stopPropagation()">
+        <button type="button" class="btn btn-primary btn-sm" onclick="editGroup('${gid}')">编辑</button>
+        <button type="button" class="btn btn-danger btn-sm" onclick="deleteGroup('${gid}')">删除</button>
+        <button type="button" class="btn btn-success btn-sm" onclick="location.href='/?group=${gid}'">对话</button>
       </div>
     </div>`;
   }).join('');
@@ -1320,6 +1429,7 @@ function openGroupModal(item) {
   if (groupAvatarInput) groupAvatarInput.value = '';
   showGroupAvatarPreview(groupAvatarSrc(item));
   document.getElementById('groupName').value = item?.name || '';
+  clearFieldError('groupNameRow', 'groupNameError');
   document.getElementById('groupDescription').value = item?.description || '';
   document.getElementById('groupHostName').value = item?.host_name || '主持人';
   renderGroupHostModelOptions(item?.host_model_id || '');
@@ -1361,7 +1471,7 @@ async function editGroup(id) {
 }
 
 async function deleteGroup(id) {
-  if (!confirm('确认删除该群聊？')) return;
+  if (!confirm('确认删除该群聊？删除后不可恢复。')) return;
   const resp = await fetch(groupApiPath(id), {method: 'DELETE'});
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
@@ -1374,15 +1484,21 @@ async function deleteGroup(id) {
 async function saveGroup() {
   const id = document.getElementById('groupId').value;
   const name = document.getElementById('groupName').value.trim();
-  if (!name) { alert('请输入群聊名称'); return; }
+  clearFieldError('groupNameRow', 'groupNameError');
+  if (!name) {
+    showFieldError('groupNameRow', 'groupNameError', '请输入群聊名称', 'groupName');
+    return;
+  }
   const members = selectedGroupMembers();
-  if (!members.length) { alert('请至少选择一个成员'); return; }
+  if (!members.length) {
+    showGroupMemberWarning('请至少选择一个成员。');
+    return;
+  }
   const missingDesc = members
-    .map(id => availableAgents.find(a => a.id === id))
+    .map(mid => availableAgents.find(a => a.id === mid))
     .filter(a => a && !agentHasDesc(a));
   if (missingDesc.length) {
-    showGroupMemberWarning(`<b>${missingDesc.map(a => esc(a.name)).join('、')}</b> 未填写描述，主持人无法按描述路由到它们。请补全描述，或取消勾选后再保存。`);
-    alert(`以下成员未填写描述，主持人无法路由到它们：\n${missingDesc.map(a => a.name).join('、')}\n请先补全描述，或取消勾选后保存。`);
+    showGroupMemberWarning(`<b>${missingDesc.map(a => esc(a.name)).join('、')}</b> 未填写描述，主持人无法按描述路由。请补全描述，或取消勾选后再保存。`);
     return;
   }
 
@@ -1467,5 +1583,18 @@ window.addEventListener('DOMContentLoaded', () => {
   updateSaRuntimeCompressionUI();
   const groupMembersBox = document.getElementById('groupMembers');
   if (groupMembersBox) groupMembersBox.addEventListener('click', onGroupMemberClick);
+  bindModalChrome();
+  const nameInputs = [
+    ['agentName', 'agentNameRow', 'agentNameError'],
+    ['subagentName', 'subagentNameRow', 'subagentNameError'],
+    ['subagentDesc', 'subagentDescRow', 'subagentDescError'],
+    ['subagentPrompt', 'subagentPromptRow', 'subagentPromptError'],
+    ['groupName', 'groupNameRow', 'groupNameError'],
+  ];
+  nameInputs.forEach(([inputId, rowId, errorId]) => {
+    const el = document.getElementById(inputId);
+    if (el) el.addEventListener('input', () => clearFieldError(rowId, errorId));
+  });
+  switchPage(pageFromHash(), {updateHash: false});
   loadAgents();
 });

@@ -7,6 +7,37 @@ let userScrolledUp=false, hasNewContentSinceScroll=false;
 
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const ALLOWED_EXTS = new Set(['.txt','.md','.pdf','.xlsx','.xls','.docx','.doc']);
+let _toastTimer = null;
+
+function showToast(message, type){
+  let el = document.getElementById('appToast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'appToast';
+    el.className = 'app-toast';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    document.body.appendChild(el);
+  }
+  el.textContent = message || '';
+  el.className = 'app-toast' + (type === 'error' ? ' is-error' : '');
+  el.hidden = false;
+  clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(function(){ el.hidden = true; }, 2500);
+}
+
+function _announceRunStatus(text){
+  let el = document.getElementById('runStatusLive');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'runStatusLive';
+    el.className = 'sr-only';
+    el.setAttribute('aria-live', 'polite');
+    document.body.appendChild(el);
+  }
+  el.textContent = '';
+  requestAnimationFrame(function(){ el.textContent = text || ''; });
+}
 const STREAM_RENDER_INTERVAL_MS = 60;
 const DATA_PATH_RE = /data[/\\](?:[^/\\\s`'"<>|]+[/\\])+[^/\\\s`'"<>|]+[/\\]?/gi;
 const TITLE_GENERATE_MAX_USER_MSGS = 3;
@@ -181,7 +212,7 @@ function _msgCopyBtnHtml(withShare, withUserExtras){
       '</button>'
     : '';
   const fork = withShare
-    ? '<button type="button" class="btn-fork-msg" title="分叉为新会话" aria-label="分叉">' +
+    ? '<button type="button" class="btn-fork-msg" title="从此处开新会话" aria-label="从此处开新会话">' +
         '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><path d="M12 8v2a4 4 0 0 1-4 4H8"/><path d="M12 10a4 4 0 0 0 4 4h0"/><path d="M8 16v2"/><path d="M16 16v2"/></svg>' +
       '</button>'
     : '';
@@ -191,7 +222,7 @@ function _msgCopyBtnHtml(withShare, withUserExtras){
       '</button>'
     : '';
   const userExtras = withUserExtras
-    ? '<button type="button" class="btn-edit-msg" title="编辑并重跑" aria-label="编辑">' +
+    ? '<button type="button" class="btn-edit-msg" title="编辑并重跑" aria-label="编辑并重跑">' +
         '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>' +
       '</button>'
     : '';
@@ -204,7 +235,7 @@ function _msgCopyBtnHtml(withShare, withUserExtras){
 
 function _shareCheckHtml(){
   return '<label class="share-check">' +
-    '<input type="checkbox" class="share-check-input" aria-label="选择这条对话">' +
+    '<input type="checkbox" class="share-check-input" aria-label="选择这条消息">' +
     '<span class="share-check-dot" aria-hidden="true"></span>' +
   '</label>';
 }
@@ -584,7 +615,7 @@ async function _waitForImages(root){
 
 async function _downloadShareImage(sheet){
   if (!window.html2canvas) {
-    alert('图片导出组件未加载，请刷新后重试');
+    showToast('图片导出组件未加载，请刷新后重试', 'error');
     return;
   }
   await new Promise(function(resolve){
@@ -600,7 +631,7 @@ async function _downloadShareImage(sheet){
     scale = Math.floor(scale * 100) / 100;
   }
   if (scale < 1) {
-    alert('选中的对话太长，无法生成图片。请少选几条后再试。');
+    showToast('选中的消息太长，无法生成图片。请少选几条后再试。', 'error');
     return;
   }
   const canvas = await window.html2canvas(sheet, {
@@ -616,7 +647,7 @@ async function _downloadShareImage(sheet){
 
 async function _downloadSharePdf(sheet){
   if (!window.html2pdf) {
-    alert('PDF 导出组件未加载，请刷新后重试');
+    showToast('PDF 导出组件未加载，请刷新后重试', 'error');
     return;
   }
   const worker = window.html2pdf().set({
@@ -638,7 +669,7 @@ async function _exportShare(kind){
   try {
     sheet = await _buildShareSheet();
     if (!sheet.firstElementChild) {
-      alert('请至少选择一条对话');
+      showToast('请至少选择一条消息', 'error');
       return;
     }
     const host = document.createElement('div');
@@ -652,7 +683,7 @@ async function _exportShare(kind){
     else await _downloadShareImage(sheet);
   } catch (err) {
     console.error(err);
-    alert('导出失败。对话太长或包含无法绘制的内容时，请少选几条后再试。');
+    showToast('导出失败。内容太长或无法绘制时，请少选几条后再试。', 'error');
   } finally {
     if (sheet) {
       const host = sheet.parentNode;
@@ -1129,7 +1160,7 @@ async function selectGroup(id){
   const ok = await _initGroupMode(id);
   if (!ok) return;
   currentSessionId = null;
-  document.getElementById('messages').innerHTML = _welcomeHtml();
+  _renderWelcome();
   resetUsageStats();
   setUserMsgCount(0);
   renderComposerAgents();
@@ -1158,8 +1189,7 @@ function selectAgent(id, silent){
   if (!silent) {
     exitShareMode();
     currentSessionId = null;
-    document.getElementById('messages').innerHTML = _welcomeHtml();
-    if (window.MdCharts) window.MdCharts.disposeDetached();
+    _renderWelcome();
     resetUsageStats();
     setUserMsgCount(0);
   }
@@ -1386,14 +1416,21 @@ function _renderSessionRow(s){
     : (naming ? '<span class="running-spinner title-spinner" aria-hidden="true"></span>' : '');
   const title = _titleOverrides[s.id] || s.title || '未命名';
   const safeTitle = escapeHtml(title).replace(/"/g, '&quot;');
-  const time = _formatSessionTime(s.created_at);
-  return `<div class="session-row${active}${runningCls}" data-sid="${s.id}" role="button" tabindex="0" onclick="loadSession('${s.id}')" title="${safeTitle}">
+  const time = _formatSessionTime(s.updated_at || s.created_at);
+  return `<div class="session-row${active}${runningCls}" data-sid="${s.id}" role="button" tabindex="0" onclick="loadSession('${s.id}')" onkeydown="handleSessionRowKey(event, '${s.id}')" title="${safeTitle}">
     <div class="sess-title">${spinner}<span class="sess-title-text">${escapeHtml(title)}</span></div>
     <span class="sess-meta">${escapeHtml(time)}</span>
     <button type="button" class="btn-del" onclick="event.stopPropagation();deleteSession('${s.id}')" aria-label="删除会话" title="删除">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
     </button>
   </div>`;
+}
+
+function handleSessionRowKey(event, sid){
+  if (!event || (event.key !== 'Enter' && event.key !== ' ')) return;
+  if (event.target && event.target.closest && event.target.closest('.btn-del')) return;
+  event.preventDefault();
+  loadSession(sid);
 }
 
 async function loadSessions(){
@@ -1420,7 +1457,7 @@ async function loadSessions(){
   let html = '';
   let lastGroup = null;
   filtered.forEach(s => {
-    const group = _sessionGroupKey(s.created_at);
+    const group = _sessionGroupKey(s.updated_at || s.created_at);
     if (group !== lastGroup) {
       html += '<div class="history-group-label">' + _SESSION_GROUP_LABELS[group] + '</div>';
       lastGroup = group;
@@ -1558,6 +1595,7 @@ function _activateSentSession(sessionId, previewText){
     return;
   }
   const title = (previewText || '').trim().slice(0, 50) || '未命名';
+  const now = new Date().toISOString();
   _ensureSessionRow({
     id: sessionId,
     agent_id: currentAgentId,
@@ -1566,7 +1604,8 @@ function _activateSentSession(sessionId, previewText){
     title: title,
     status: 'running',
     current_task_id: currentTaskId,
-    created_at: new Date().toISOString(),
+    created_at: now,
+    updated_at: now,
     context_mode: currentContextMode,
   });
   _setActiveSession(sessionId);
@@ -1717,8 +1756,7 @@ async function deleteSession(sid){
   if (currentSessionId === sid) {
     exitShareMode();
     currentSessionId = null;
-    document.getElementById('messages').innerHTML = _welcomeHtml();
-    if (window.MdCharts) window.MdCharts.disposeDetached();
+    _renderWelcome();
     resetUsageStats();
     setUserMsgCount(0);
     _syncCollaborationMode('agent');
@@ -1733,8 +1771,7 @@ function newSession(){
   currentContextMode = 'chat';
   updateContextModeChip();
   _syncCollaborationMode('agent');
-  document.getElementById('messages').innerHTML = _welcomeHtml();
-  if (window.MdCharts) window.MdCharts.disposeDetached();
+  _renderWelcome();
   resetUsageStats();
   setUserMsgCount(0);
   setRunning(false);
@@ -1773,17 +1810,18 @@ function _validateAndSetFile(file){
   if (!file) return false;
   const ext = _fileExt(file.name);
   if (!ALLOWED_EXTS.has(ext)){
-    alert('不支持的文件类型，仅支持 txt/md/pdf/xlsx/xls/docx/doc');
+    showToast('不支持的文件类型，仅支持 txt/md/pdf/xlsx/xls/docx/doc', 'error');
     return false;
   }
   if (file.size > MAX_UPLOAD_BYTES){
-    alert('文件过大，最大支持 100MB');
+    showToast('文件过大，最大支持 100MB', 'error');
     return false;
   }
   currentFile = file;
   const chip = document.getElementById('fileNameChip');
   const attachments = document.getElementById('composerAttachments');
-  if (chip) chip.textContent = file.name + ' (' + Math.ceil(file.size/1024) + 'KB)';
+  const sizeLabel = _formatSize(file.size);
+  if (chip) chip.textContent = sizeLabel ? (file.name + ' (' + sizeLabel + ')') : file.name;
   if (attachments) attachments.hidden = false;
   return true;
 }
@@ -2307,7 +2345,10 @@ function _collapseThink(block, thinkSteps){
 
 function showThinking(){
   removeThinking();
-  _append('<div id="thinking" class="thinking"><span></span><span></span><span></span></div>');
+  _append('<div id="thinking" class="thinking" role="status" aria-live="polite" aria-label="正在分析">' +
+    '<span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span>' +
+    '<span class="sr-only">正在分析…</span></div>');
+  _announceRunStatus('正在分析…');
 }
 
 function removeThinking(){ const el = document.getElementById('thinking'); if (el) el.remove(); }
@@ -2332,11 +2373,13 @@ function _syncCollaborationMode(mode){
 function updateCollabModeUI(){
   const running = _isRunning();
   const label = document.getElementById('collabModeLabel');
-  if (label) label.textContent = currentCollaborationMode === 'plan' ? '规划' : '执行';
+  if (label) label.textContent = currentCollaborationMode === 'plan' ? '先规划' : '直接执行';
   const trigger = document.getElementById('collabModeTrigger');
   if (trigger) trigger.disabled = running;
   document.querySelectorAll('#collabMode .collab-mode-option').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.mode === currentCollaborationMode);
+    const active = btn.dataset.mode === currentCollaborationMode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
   });
   if (running) closeCollabMenu();
   document.querySelectorAll('.plan-card-btn').forEach(btn => { btn.disabled = running; });
@@ -2406,6 +2449,7 @@ function finishStream(){
   _closeStreamConnection();
   setRunning(false);
   if (currentSessionId) _clearSessionRunning(currentSessionId);
+  _announceRunStatus('已完成');
 }
 
 function stopTask(){
@@ -2413,6 +2457,7 @@ function stopTask(){
   _closeStreamConnection();
   removeThinking(); setRunning(false);
   if (currentSessionId) _clearSessionRunning(currentSessionId);
+  _announceRunStatus('已停止');
 }
 
 /* ====== 共享 SSE 事件处理 ====== */
@@ -3052,6 +3097,7 @@ async function approvePlan(planId){
   currentSessionId = data.session_id || currentSessionId;
   incrementUserMsgCount();
   _activateSentSession(currentSessionId, message);
+  loadSessions();
   currentStreamState = _createStreamState(null);
   _connectToStream(currentTaskId, {
     getState: () => currentStreamState,
@@ -3225,12 +3271,12 @@ async function confirmEditUserMsg(msgNode){
   const ta = editBox && editBox.querySelector('.msg-edit-textarea');
   const text = (ta && ta.value || '').trim();
   if (!text) {
-    alert('消息内容不能为空');
+    showToast('消息内容不能为空', 'error');
     return;
   }
   const messageId = msgNode.dataset.messageId;
   if (!messageId) {
-    alert('该消息缺少 ID，请刷新会话后再编辑');
+    showToast('该消息缺少 ID，请刷新会话后再编辑', 'error');
     return;
   }
 
@@ -3288,7 +3334,7 @@ async function forkSessionAtMsg(msgNode){
   if (!msgNode || !currentSessionId) return;
   const messageId = msgNode.dataset.messageId;
   if (!messageId) {
-    _append('<div class="msg-error">该消息缺少 ID，请刷新会话后再分叉</div>');
+    _append('<div class="msg-error">该消息缺少 ID，请刷新会话后再从此处开新会话</div>');
     return;
   }
   try {
@@ -3299,7 +3345,7 @@ async function forkSessionAtMsg(msgNode){
     });
     const data = await res.json();
     if (!res.ok || !data?.session_id) {
-      const msg = data?.detail || data?.error || '分叉失败';
+      const msg = data?.detail || data?.error || '开新会话失败';
       _append('<div class="msg-error">' + escapeHtml(typeof msg === 'string' ? msg : JSON.stringify(msg)) + '</div>');
       return;
     }
@@ -3307,7 +3353,7 @@ async function forkSessionAtMsg(msgNode){
     await loadSessions();
     await loadSession(data.session_id);
   } catch(e) {
-    _append('<div class="msg-error">分叉失败: ' + escapeHtml(e.message) + '</div>');
+    _append('<div class="msg-error">开新会话失败: ' + escapeHtml(e.message) + '</div>');
   }
 }
 
@@ -3378,10 +3424,10 @@ async function reconnectToTask(sessionId, taskId){
 /* ====== 快捷命令 ====== */
 
 const SLASH_COMMANDS = [
-  { name: '/clear', desc: '新建对话', run: () => newSession() },
+  { name: '/clear', desc: '新会话', run: () => newSession() },
   { name: '/agent', desc: '切换 Agent', run: () => openAgentPicker() },
   { name: '/model', desc: '切换模型', run: () => openModelPicker() },
-  { name: '/context', desc: '切换上下文回放', run: () => openContextPicker() },
+  { name: '/context', desc: '切换上下文', run: () => openContextPicker() },
 ];
 
 let _slashMatches = [];
@@ -3457,7 +3503,7 @@ function _renderAgentPicker(){
   const menu = document.getElementById('slashMenu');
   if (!menu) return;
 
-  const hint = '<div class="slash-menu-hint">选择Agent, ↑↓选择，Enter确认</div>';
+  const hint = '<div class="slash-menu-hint">选择 Agent · ↑↓ 选择 · Enter 确认</div>';
 
   if (!_agentPickerItems.length) {
     menu.innerHTML = hint +
@@ -3504,7 +3550,7 @@ function _renderModelPicker(){
   const menu = document.getElementById('slashMenu');
   if (!menu) return;
 
-  const hint = '<div class="slash-menu-hint">选择模型, ↑↓选择，Enter确认</div>';
+  const hint = '<div class="slash-menu-hint">选择模型 · ↑↓ 选择 · Enter 确认</div>';
   _slashIndex = Math.max(0, Math.min(_slashIndex, _modelPickerItems.length - 1));
   menu.innerHTML = hint + _modelPickerItems.map((item, i) => {
     const active = i === _slashIndex ? ' active' : '';
@@ -3557,21 +3603,21 @@ async function openModelPicker(){
 }
 
 const CONTEXT_MODE_OPTIONS = [
-  { id: 'chat', name: '可见对话', desc: '只回放问题和回复' },
-  { id: 'full', name: '完整轨迹', desc: '回放工具调用和结果' },
+  { id: 'chat', name: '问答', desc: '只带回问题和回复' },
+  { id: 'full', name: '含工具轨迹', desc: '带回工具调用和结果' },
 ];
 
 function updateContextModeChip(){
   const el = document.getElementById('contextModeLabel');
   if (!el) return;
   const opt = CONTEXT_MODE_OPTIONS.find(o => o.id === currentContextMode) || CONTEXT_MODE_OPTIONS[0];
-  el.textContent = '上下文回放 - ' + opt.name;
+  el.textContent = '上下文：' + opt.name;
 }
 
 function _renderContextPicker(){
   const menu = document.getElementById('slashMenu');
   if (!menu) return;
-  const hint = '<div class="slash-menu-hint">选择上下文回放, ↑↓选择，Enter确认</div>';
+  const hint = '<div class="slash-menu-hint">选择上下文 · ↑↓ 选择 · Enter 确认</div>';
   _slashIndex = Math.max(0, Math.min(_slashIndex, _contextPickerItems.length - 1));
   menu.innerHTML = hint + _contextPickerItems.map((item, i) => {
     const active = i === _slashIndex ? ' active' : '';
@@ -3630,8 +3676,8 @@ async function applyContextMode(mode){
     }
   }
   const note = mode === 'full'
-    ? '已切换为完整轨迹，之后的提问会带上工具调用和结果'
-    : '已切换为可见对话，之后的提问只带上问题和回复';
+    ? '已切换为「含工具轨迹」，之后的提问会带上工具调用和结果'
+    : '已切换为「问答」，之后的提问只带上问题和回复';
   _append('<div class="msg-info">' + escapeHtml(note) + '</div>');
 }
 
@@ -4077,7 +4123,7 @@ function _renderAtMenu(opts){
   if (!menu) return;
   const options = opts || {};
   if (options.loading || options.error) {
-    const hint = '<div class="slash-menu-hint">↑↓选择 · Enter 确认 · Esc 取消</div>';
+    const hint = '<div class="slash-menu-hint">↑↓ 选择 · Enter 确认 · Esc 取消</div>';
     const body = options.loading
       ? '<div class="slash-item slash-item-empty">加载文件列表…</div>'
       : '<div class="slash-item slash-item-empty">无法加载文件列表</div>';
@@ -4106,8 +4152,8 @@ function _renderAtMenu(opts){
   _slashOpen = false;
 
   const hintText = _atExpandedGroup
-    ? '↑↓选择 · Enter 确认 · Esc 收起'
-    : '↑↓选择 · Enter 确认 · 选中「…」展开更多';
+    ? '↑↓ 选择 · Enter 确认 · Esc 收起'
+    : '↑↓ 选择 · Enter 确认 · 选中「…」展开更多';
   let html = '<div class="slash-menu-hint">' + escapeHtml(hintText) + '</div>';
 
   rows.forEach((row, i) => {
@@ -4324,6 +4370,11 @@ async function sendMessage(){
     return;
   }
 
+  if (!currentAgentId && !currentGroupId) {
+    showToast('请先选择 Agent', 'error');
+    return;
+  }
+
   userScrolledUp = false;
   hasNewContentSinceScroll = false;
   _updateScrollButton();
@@ -4392,6 +4443,7 @@ async function sendMessage(){
   currentSessionId = data.session_id;
   incrementUserMsgCount();
   _activateSentSession(data.session_id, text);
+  loadSessions();
 
   if (_forceTitleSessions.has(data.session_id)) {
     _forceTitleSessions.delete(data.session_id);
@@ -4732,13 +4784,25 @@ function _toggleStepDetail(btn){
 }
 
 function _welcomeHtml(){
+  const sub = (!currentAgentId && !currentGroupId)
+    ? '请先在输入框上方选择 Agent，或输入 /agent'
+    : '输入股票代码或公司名称；可用 / 快捷命令、@ 引用文件或指定成员';
   return '<div id="welcome" class="welcome">' +
-    '<div class="welcome-title">输入股票代码或公司名称，开始分析</div>' +
+    '<div class="welcome-title">开始投研分析</div>' +
+    '<div class="welcome-sub">' + escapeHtml(sub) + '</div>' +
     '<div class="welcome-examples">' +
-      '<div class="example-card" onclick="fillExample(\'分析贵州茅台（600519）的基本面\')">分析贵州茅台（600519）的基本面</div>' +
-      '<div class="example-card" onclick="fillExample(\'对比宁德时代和比亚迪的财务数据\')">对比宁德时代和比亚迪的财务数据</div>' +
-      '<div class="example-card" onclick="fillExample(\'查看招商银行最新估值水平\')">查看招商银行最新估值水平</div>' +
+      '<button type="button" class="example-card" onclick="fillExample(\'分析贵州茅台（600519）的基本面\')">分析贵州茅台（600519）的基本面</button>' +
+      '<button type="button" class="example-card" onclick="fillExample(\'对比宁德时代和比亚迪的财务数据\')">对比宁德时代和比亚迪的财务数据</button>' +
+      '<button type="button" class="example-card" onclick="fillExample(\'查看招商银行最新估值水平\')">查看招商银行最新估值水平</button>' +
     '</div></div>';
+}
+
+function _renderWelcome(){
+  const messages = document.getElementById('messages');
+  if (!messages) return;
+  messages.innerHTML = _welcomeHtml() +
+    '<button id="btnScrollDown" class="btn-scroll-down" onclick="scrollToBottom(true)" style="display:none">↓ 回到底部</button>';
+  if (window.MdCharts) window.MdCharts.disposeDetached();
 }
 
 /* ====== 文件路径抽屉预览 ====== */
@@ -4813,7 +4877,7 @@ async function _downloadDrawerMarkdownPdf(){
   const els = _drawerEls();
   const source = els.body && els.body.querySelector('.drawer-content');
   if (!file || !window.html2pdf || !source) {
-    alert('PDF 导出组件未加载，请刷新后重试');
+    showToast('PDF 导出组件未加载，请刷新后重试', 'error');
     return;
   }
   const replacements = [];
@@ -4852,7 +4916,7 @@ async function _downloadDrawerMarkdownPdf(){
     if (worker && typeof worker.then === 'function') await worker;
   } catch (err) {
     console.error('drawer pdf export', err);
-    alert('PDF 导出失败，请重试');
+    showToast('PDF 导出失败，请重试', 'error');
   } finally {
     replacements.forEach(function(item){
       if (item.img.isConnected) item.img.replaceWith(item.canvas);
@@ -6186,6 +6250,7 @@ function _initLeftSplitResize(){
 /* ====== 页面初始化 ====== */
 
 window.addEventListener('DOMContentLoaded', () => {
+  _renderWelcome();
   _initScrollListener();
   _initDragDrop();
   _initPathDropToInput();
@@ -6218,6 +6283,7 @@ window.addEventListener('DOMContentLoaded', () => {
     if (sid) {
       await loadSession(sid);
     } else {
+      _renderWelcome();
       await loadSessions();
       // 检查是否有运行中的会话，自动重连
       _autoReconnectRunning();

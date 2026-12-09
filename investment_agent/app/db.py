@@ -977,6 +977,8 @@ async def init_db() -> None:
                 ON group_plan_drafts(session_id, status, updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_messages_group_task
                 ON messages(group_task_id, created_at);
+            CREATE INDEX IF NOT EXISTS idx_messages_session_created
+                ON messages(session_id, created_at DESC);
 
             -- stock 索引：加速 code + report_date 查询
             CREATE INDEX IF NOT EXISTS idx_stock_indicators_code_date

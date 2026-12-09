@@ -419,16 +419,18 @@ async def get_trace_sessions(
         )
         total = (await count_cursor.fetchone())["cnt"]
 
-        # 分页查询
+        # 分页查询（附带 sessions.title）
         sql = """SELECT
-            session_id,
-            MIN(agent_name) AS agent_name,
-            COUNT(DISTINCT task_id) AS task_count,
+            t.session_id,
+            MAX(s.title) AS title,
+            MIN(t.agent_name) AS agent_name,
+            COUNT(DISTINCT t.task_id) AS task_count,
             COUNT(*) AS event_count,
-            MIN(created_at) AS first_seen,
-            MAX(created_at) AS last_seen
-        FROM trace_log
-        GROUP BY session_id
+            MIN(t.created_at) AS first_seen,
+            MAX(t.created_at) AS last_seen
+        FROM trace_log t
+        LEFT JOIN sessions s ON s.id = t.session_id
+        GROUP BY t.session_id
         ORDER BY last_seen DESC
         LIMIT ? OFFSET ?"""
         cursor = await db.execute(sql, (page_size, offset))
@@ -487,18 +489,22 @@ async def get_sessions(
             return _sessions_cache["data"]
 
         sql = """SELECT
-            session_id,
-            MIN(agent_name) AS agent_name,
-            MIN(currency) AS currency,
-            COUNT(DISTINCT task_id) AS task_count,
-            SUM(input_tokens) AS total_input_tokens,
-            SUM(output_tokens) AS total_output_tokens,
-            SUM(cost_usd) AS total_cost_usd,
-            MIN(created_at) AS first_seen,
-            MAX(created_at) AS last_seen,
-            GROUP_CONCAT(DISTINCT model) AS models
-        FROM cost_log
-        GROUP BY session_id
+            c.session_id,
+            MAX(s.title) AS title,
+            MIN(c.agent_name) AS agent_name,
+            MIN(c.currency) AS currency,
+            COUNT(DISTINCT c.task_id) AS task_count,
+            SUM(c.input_tokens) AS total_input_tokens,
+            SUM(c.output_tokens) AS total_output_tokens,
+            SUM(c.cost_usd) AS total_cost_usd,
+            SUM(COALESCE(c.cache_read_tokens, 0)) AS total_cache_read_tokens,
+            SUM(COALESCE(c.cache_creation_tokens, 0)) AS total_cache_creation_tokens,
+            MIN(c.created_at) AS first_seen,
+            MAX(c.created_at) AS last_seen,
+            GROUP_CONCAT(DISTINCT c.model) AS models
+        FROM cost_log c
+        LEFT JOIN sessions s ON s.id = c.session_id
+        GROUP BY c.session_id
         ORDER BY last_seen DESC
         LIMIT ?"""
         cursor = await db.execute(sql, (clamp,))
@@ -507,6 +513,11 @@ async def get_sessions(
         for row in results:
             if row.get("total_cost_usd") is not None:
                 row["total_cost_usd"] = round(row["total_cost_usd"], 6)
+            # 命中率：cache_read / (cache_read + cache_creation)
+            cache_read = int(row.get("total_cache_read_tokens") or 0)
+            cache_create = int(row.get("total_cache_creation_tokens") or 0)
+            denom = cache_read + cache_create
+            row["cache_hit_ratio"] = round(cache_read / denom, 4) if denom > 0 else 0.0
 
         _sessions_cache["data"] = results
         _sessions_cache["time"] = now

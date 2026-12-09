@@ -28,12 +28,17 @@ class SessionService:
                        s.input_tokens, s.output_tokens, s.cost_usd,
                        s.cache_read_tokens, s.cache_creation_tokens, s.currency,
                        s.context_mode, s.collaboration_mode, s.created_at,
+                       MAX(
+                           COALESCE(s.created_at, ''),
+                           COALESCE((SELECT MAX(m.created_at) FROM messages m
+                                     WHERE m.session_id = s.id), '')
+                       ) AS updated_at,
                        s.conversation_type, s.group_id,
                        (SELECT SUBSTR(content, 1, 50) FROM messages
                         WHERE session_id = s.id AND role = 'user'
                         ORDER BY created_at LIMIT 1) AS preview
                 FROM sessions s
-                ORDER BY s.created_at DESC LIMIT ?
+                ORDER BY updated_at DESC, s.created_at DESC, s.id DESC LIMIT ?
                 """,
                 (limit,),
             )
