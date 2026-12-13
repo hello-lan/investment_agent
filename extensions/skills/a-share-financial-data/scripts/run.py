@@ -6,11 +6,24 @@ import asyncio
 import inspect
 import json
 import math
+import os
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
 _PEER_COUNT_MAX = 10
+_KLINE_COUNT_MAX = 120
+
+# AKShare 行情/指数表常见中文列 → 统一英文字段
+_OHLCV_COL_MAP = {
+    "日期": "date",
+    "开盘": "open",
+    "收盘": "close",
+    "最高": "high",
+    "最低": "low",
+    "成交量": "volume",
+    "成交额": "amount",
+}
 
 
 def _run_sync(func, *args, **kwargs):
@@ -27,6 +40,40 @@ def _em_symbol(code: str) -> str:
     return code
 
 
+def _sina_symbol(code: str) -> str:
+    """个股纯数字代码 → 新浪/腾讯前缀（sh600519 / sz000001）。"""
+    s = str(code).strip().lower()
+    if s.startswith(("sh", "sz")):
+        return s
+    if s.startswith(("6", "5", "9")):  # 沪市 A/B/基金常见
+        return f"sh{s}"
+    if s.startswith(("0", "1", "2", "3")):  # 深市个股
+        return f"sz{s}"
+    return f"sh{s}"
+
+
+def _sina_index_symbol(code: str) -> str:
+    """指数代码 → 新浪前缀。注意：000001 是上证指数(sh)，不是平安银行(sz)。"""
+    s = str(code).strip().lower()
+    if s.startswith(("sh", "sz")):
+        return s
+    # 深证系列指数多为 399xxx；其余常见宽基/上证系列走 sh
+    if s.startswith("399"):
+        return f"sz{s}"
+    return f"sh{s}"
+
+
+def _bypass_broken_proxy() -> None:
+    """绕过本机失效系统代理（常见于 127.0.0.1 本地代理未启动）。"""
+    os.environ.setdefault("NO_PROXY", "*")
+    os.environ.setdefault("no_proxy", "*")
+    for key in (
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+        "http_proxy", "https_proxy", "all_proxy",
+    ):
+        os.environ.pop(key, None)
+
+
 def _safe_float(v):
     try:
         f = float(v)
@@ -40,6 +87,290 @@ def _safe_float(v):
 def _clamp_peer_count(peer_count: int) -> int:
     return max(1, min(int(peer_count), _PEER_COUNT_MAX))
 
+
+def _clamp_kline_count(count: int, default: int = 30) -> int:
+    try:
+        n = int(count)
+    except (TypeError, ValueError):
+        n = default
+    return max(1, min(n, _KLINE_COUNT_MAX))
+
+
+def _normalize_ohlcv_df(df):
+    """统一列名为 date/open/high/low/close/volume/amount，并规范日期字符串。"""
+    import pandas as pd
+
+    out = df.copy()
+    out.columns = [str(c).strip() for c in out.columns]
+    rename = {c: _OHLCV_COL_MAP[c] for c in out.columns if c in _OHLCV_COL_MAP}
+    out = out.rename(columns=rename)
+    # 腾讯接口常用 amount 表示成交量（手），无 volume 时回填
+    if "volume" not in out.columns and "amount" in out.columns:
+        out["volume"] = out["amount"]
+    keep = [c for c in ("date", "open", "high", "low", "close", "volume", "amount") if c in out.columns]
+    out = out[keep]
+    out["date"] = out["date"].map(lambda x: str(x).strip()[:10])
+    for col in ("open", "high", "low", "close", "volume", "amount"):
+        if col in out.columns:
+            out[col] = pd.to_numeric(out[col], errors="coerce")
+    out = out.dropna(subset=["date", "open", "high", "low", "close"])
+    return out.reset_index(drop=True)
+
+
+def _resample_ohlcv(df, period: str):
+    """由日线重采样为周/月线（东财不可用时的回退路径）。"""
+    import pandas as pd
+
+    if period == "daily":
+        return df
+    work = _normalize_ohlcv_df(df)
+    work["date"] = pd.to_datetime(work["date"], errors="coerce")
+    work = work.dropna(subset=["date"]).set_index("date").sort_index()
+    rule = "W-FRI" if period == "weekly" else "ME"
+    agg = {"open": "first", "high": "max", "low": "min", "close": "last"}
+    if "volume" in work.columns:
+        agg["volume"] = "sum"
+    if "amount" in work.columns:
+        agg["amount"] = "sum"
+    out = work.resample(rule).agg(agg).dropna(subset=["open", "high", "low", "close"])
+    out = out.reset_index()
+    out["date"] = out["date"].dt.strftime("%Y-%m-%d")
+    return out
+
+
+def _ohlcv_rows_from_df(df) -> list:
+    """将行情 DataFrame 转为统一 OHLCV 行列表，无效行跳过。"""
+    df = _normalize_ohlcv_df(df)
+    rows = []
+    for _, row in df.iterrows():
+        date_str = str(row.get("date") or "").strip()[:10]
+        if not date_str:
+            continue
+        open_v = _safe_float(row.get("open"))
+        high_v = _safe_float(row.get("high"))
+        low_v = _safe_float(row.get("low"))
+        close_v = _safe_float(row.get("close"))
+        if None in (open_v, high_v, low_v, close_v):
+            continue
+        rows.append({
+            "date": date_str,
+            "open": open_v,
+            "high": high_v,
+            "low": low_v,
+            "close": close_v,
+            "volume": _safe_float(row.get("volume")),
+            "amount": _safe_float(row.get("amount")),
+        })
+    return rows
+
+
+def _format_ohlcv_payload(
+    *,
+    symbol: str,
+    period: str,
+    adjust: str | None,
+    rows: list,
+    fmt: str,
+    df_table,
+    source: str | None = None,
+) -> str:
+    if str(fmt).lower() == "json":
+        payload = {
+            "symbol": symbol,
+            "period": period,
+            "count": len(rows),
+            "rows": rows,
+        }
+        if adjust is not None:
+            payload["adjust"] = adjust
+        if source:
+            payload["source"] = source
+        return json.dumps(payload, ensure_ascii=False, indent=2)
+    return df_table.to_string(index=False)
+
+
+def _fetch_stock_ohlcv_df(symbol: str, period: str, count: int):
+    """个股 K 线：东财 → 新浪日线(+重采样) → 腾讯日线(+重采样)。"""
+    import akshare as ak
+
+    _bypass_broken_proxy()
+    errors: list[str] = []
+
+    try:
+        df = ak.stock_zh_a_hist(symbol=symbol, period=period, adjust="qfq")
+        df = _normalize_ohlcv_df(df).tail(count)
+        if df.empty:
+            raise RuntimeError("empty dataframe")
+        return df, "eastmoney", "qfq"
+    except Exception as e:
+        errors.append(f"eastmoney:{type(e).__name__}")
+
+    # 回退源仅有日线，周/月由日线重采样
+    need_daily = count if period == "daily" else count * (5 if period == "weekly" else 22) + 30
+    prefixed = _sina_symbol(symbol)
+
+    try:
+        df = ak.stock_zh_a_daily(symbol=prefixed, adjust="qfq")
+        df = _normalize_ohlcv_df(df).tail(need_daily)
+        df = _resample_ohlcv(df, period).tail(count)
+        if df.empty:
+            raise RuntimeError("empty dataframe")
+        return df, "sina", "qfq"
+    except Exception as e:
+        errors.append(f"sina:{type(e).__name__}")
+
+    try:
+        df = ak.stock_zh_a_hist_tx(
+            symbol=prefixed,
+            start_date="19900101",
+            end_date=datetime.now().strftime("%Y%m%d"),
+            adjust="qfq",
+        )
+        df = _normalize_ohlcv_df(df).tail(need_daily)
+        df = _resample_ohlcv(df, period).tail(count)
+        if df.empty:
+            raise RuntimeError("empty dataframe")
+        return df, "tencent", "qfq"
+    except Exception as e:
+        errors.append(f"tencent:{type(e).__name__}")
+
+    raise RuntimeError("全部行情源失败: " + " / ".join(errors))
+
+
+def _fetch_index_ohlcv_df(symbol: str, count: int):
+    """指数日线：东财 → 新浪 → 腾讯。"""
+    import akshare as ak
+
+    _bypass_broken_proxy()
+    errors: list[str] = []
+    prefixed = _sina_index_symbol(symbol)
+
+    try:
+        df = ak.index_zh_a_hist(symbol=symbol, period="daily")
+        df = _normalize_ohlcv_df(df).tail(count)
+        if df.empty:
+            raise RuntimeError("empty dataframe")
+        return df, "eastmoney"
+    except Exception as e:
+        errors.append(f"eastmoney:{type(e).__name__}")
+
+    try:
+        df = ak.stock_zh_index_daily(symbol=prefixed)
+        df = _normalize_ohlcv_df(df).tail(count)
+        if df.empty:
+            raise RuntimeError("empty dataframe")
+        return df, "sina"
+    except Exception as e:
+        errors.append(f"sina:{type(e).__name__}")
+
+    try:
+        df = ak.stock_zh_index_daily_tx(symbol=prefixed)
+        df = _normalize_ohlcv_df(df).tail(count)
+        if df.empty:
+            raise RuntimeError("empty dataframe")
+        return df, "tencent"
+    except Exception as e:
+        errors.append(f"tencent:{type(e).__name__}")
+
+    raise RuntimeError("全部指数源失败: " + " / ".join(errors))
+
+
+# 成分股各源可能的列名 → 统一字段
+_CONS_CODE_COLS = ("成分券代码", "品种代码", "股票代码", "代码", "code")
+_CONS_NAME_COLS = ("成分券名称", "品种名称", "股票名称", "名称", "name")
+_CONS_WEIGHT_COLS = ("权重", "权重(%)", "weight")
+_CONS_DATE_COLS = ("纳入日期", "日期", "入选日期", "include_date")
+
+
+def _first_col(df, candidates: tuple[str, ...]):
+    for c in candidates:
+        if c in df.columns:
+            return c
+    return None
+
+
+def _normalize_constituents_df(df):
+    """统一为 code / name / weight / include_date。"""
+    code_col = _first_col(df, _CONS_CODE_COLS)
+    name_col = _first_col(df, _CONS_NAME_COLS)
+    if not code_col:
+        raise RuntimeError("成分股表缺少代码列")
+
+    rows = []
+    weight_col = _first_col(df, _CONS_WEIGHT_COLS)
+    date_col = _first_col(df, _CONS_DATE_COLS)
+    for _, r in df.iterrows():
+        code = str(r[code_col]).strip()
+        if not code or code.lower() == "nan":
+            continue
+        # 去掉可能的交易所前缀 / 小数点
+        if "." in code:
+            code = code.split(".")[0]
+        code = code.zfill(6) if code.isdigit() else code
+        name = str(r[name_col]).strip() if name_col else None
+        if name and name.lower() == "nan":
+            name = None
+        weight = _safe_float(r[weight_col]) if weight_col else None
+        include_date = None
+        if date_col:
+            raw = r[date_col]
+            if raw is not None and str(raw).strip() and str(raw).lower() != "nan":
+                include_date = str(raw).strip()[:10]
+        rows.append(
+            {
+                "code": code,
+                "name": name,
+                "weight": weight,
+                "include_date": include_date,
+            }
+        )
+    return rows
+
+
+def _fetch_index_constituents(symbol: str):
+    """指数成分股：中证权重 → 中证名单 → 新浪。返回 (rows, source)。"""
+    import akshare as ak
+
+    _bypass_broken_proxy()
+    symbol = str(symbol).strip()
+    errors: list[str] = []
+
+    try:
+        df = ak.index_stock_cons_weight_csindex(symbol=symbol)
+        if df is None or df.empty:
+            raise RuntimeError("empty dataframe")
+        rows = _normalize_constituents_df(df)
+        if not rows:
+            raise RuntimeError("empty rows")
+        return rows, "csindex_weight"
+    except Exception as e:
+        errors.append(f"csindex_weight:{type(e).__name__}:{e}")
+
+    try:
+        df = ak.index_stock_cons_csindex(symbol=symbol)
+        if df is None or df.empty:
+            raise RuntimeError("empty dataframe")
+        rows = _normalize_constituents_df(df)
+        if not rows:
+            raise RuntimeError("empty rows")
+        return rows, "csindex"
+    except Exception as e:
+        errors.append(f"csindex:{type(e).__name__}:{e}")
+
+    try:
+        df = ak.index_stock_cons_sina(symbol=symbol)
+        if df is None or df.empty:
+            raise RuntimeError("empty dataframe")
+        rows = _normalize_constituents_df(df)
+        if not rows:
+            raise RuntimeError("empty rows")
+        return rows, "sina"
+    except Exception as e:
+        errors.append(f"sina:{type(e).__name__}:{e}")
+
+    raise RuntimeError("全部成分股源失败: " + " / ".join(errors))
+
+
 # ── 行情 / 基本信息 ──────────────────────────────────────────
 
 async def _get_stock_info(symbol: str) -> str:
@@ -52,13 +383,23 @@ async def _get_stock_info(symbol: str) -> str:
         return f"获取股票信息失败: {e}"
 
 
-async def _get_stock_price(symbol: str, period: str = "daily", count: int = 30) -> str:
-    import akshare as ak
+async def _get_stock_price(
+    symbol: str, period: str = "daily", count: int = 30, format: str = "table"
+) -> str:
     try:
-        df = await _run_sync(ak.stock_zh_a_hist, symbol=symbol, period=period, adjust="qfq")
-        df = df.tail(count)
-        df.columns = [c.strip() for c in df.columns]
-        return df.to_string(index=False)
+        count = _clamp_kline_count(count, 30)
+        period = period if period in ("daily", "weekly", "monthly") else "daily"
+        df, source, adjust = await _run_sync(_fetch_stock_ohlcv_df, symbol, period, count)
+        rows = _ohlcv_rows_from_df(df)
+        return _format_ohlcv_payload(
+            symbol=symbol,
+            period=period,
+            adjust=adjust,
+            rows=rows,
+            fmt=format,
+            df_table=df,
+            source=source,
+        )
     except Exception as e:
         return f"获取行情数据失败: {e}"
 
@@ -75,14 +416,49 @@ async def _get_stock_realtime(symbol: str) -> str:
         return f"获取实时行情失败: {e}"
 
 
-async def _get_market_index(symbol: str, count: int = 20) -> str:
-    import akshare as ak
+async def _get_market_index(symbol: str, count: int = 20, format: str = "table") -> str:
     try:
-        df = await _run_sync(ak.index_zh_a_hist, symbol=symbol, period="daily")
-        df = df.tail(count)
-        return df.to_string(index=False)
+        count = _clamp_kline_count(count, 20)
+        df, source = await _run_sync(_fetch_index_ohlcv_df, symbol, count)
+        rows = _ohlcv_rows_from_df(df)
+        return _format_ohlcv_payload(
+            symbol=symbol,
+            period="daily",
+            adjust=None,
+            rows=rows,
+            fmt=format,
+            df_table=df,
+            source=source,
+        )
     except Exception as e:
         return f"获取指数数据失败: {e}"
+
+
+async def _get_index_constituents(symbol: str, format: str = "table") -> str:
+    """按指数代码返回最新成分股名单（优先含权重）。"""
+    try:
+        rows, source = await _run_sync(_fetch_index_constituents, symbol)
+        payload = {
+            "symbol": str(symbol).strip(),
+            "count": len(rows),
+            "source": source,
+            "rows": rows,
+        }
+        if str(format).lower() == "json":
+            return json.dumps(payload, ensure_ascii=False, indent=2)
+
+        import pandas as pd
+
+        summary = (
+            f"指数 {payload['symbol']} 成分股共 {payload['count']} 只"
+            f"（数据源: {source}）"
+        )
+        df = pd.DataFrame(rows)
+        # 表格列顺序固定；无权重时仍保留列便于对齐
+        cols = [c for c in ("code", "name", "weight", "include_date") if c in df.columns]
+        return summary + "\n" + df[cols].to_string(index=False)
+    except Exception as e:
+        return f"获取指数成分股失败: {e}"
 
 
 # ── 财务报表 / 估值 / 指标 ────────────────────────────────────
@@ -517,6 +893,7 @@ _HANDLERS = {
     "get_stock_price": _get_stock_price,
     "get_stock_realtime": _get_stock_realtime,
     "get_market_index": _get_market_index,
+    "get_index_constituents": _get_index_constituents,
     # 财务报表 / 估值 / 指标
     "get_income_statement": _get_income_statement,
     "get_balance_sheet": _get_balance_sheet,
@@ -548,7 +925,7 @@ def main():
     )
     parser.add_argument(
         "--count", type=int, default=30,
-        help="返回数据条数（仅行情/指数类 action，默认 30）",
+        help=f"返回数据条数（仅行情/指数类 action，默认 30，上限 {_KLINE_COUNT_MAX}）",
     )
     parser.add_argument(
         "--peer-count", type=int, default=5,
@@ -568,7 +945,7 @@ def main():
     )
     parser.add_argument(
         "--format", default="table", choices=["table", "json"],
-        help="输出格式（仅 get_dividend_history/stock 类表格 action，默认 table）",
+        help="输出格式（get_stock_price / get_market_index / get_index_constituents / get_dividend_history，默认 table）",
     )
     args = parser.parse_args()
 

@@ -1794,6 +1794,7 @@ body.tree-path-dragging .file-drawer-overlay {
 .md-chart-title { font-size: var(--fs-md); font-weight: 600; color: var(--c-text-1); line-height: var(--lh-tight); }
 .md-chart-sub { margin-top: 2px; font-size: var(--fs-xs); color: var(--c-text-3); }
 .md-chart-canvas { width: 100%; height: 300px; }
+.md-chart-canvas--kline { height: 380px; }
 .md-chart-canvas svg { display: block; }
 .md-chart-source { margin-top: 2px; font-size: var(--fs-xs); color: var(--c-text-4); }
 .md-chart-pending {

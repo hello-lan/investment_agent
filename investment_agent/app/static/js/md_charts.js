@@ -12,10 +12,14 @@
   'use strict';
 
   var MAX_CATEGORIES = 60;
+  var MAX_CANDLESTICK = 120;
   var MAX_SERIES = 12;
   var MAX_SPEC_BYTES = 65536;
   var CHART_LANGS = { chart: 1, 'chart-json': 1, json_chart: 1 };
   var TOKEN_RE = /@@CHART_BLOCK_(\d+)@@/g;
+  /* A股习惯：红涨绿跌 */
+  var UP_COLOR = '#c45656';
+  var DOWN_COLOR = '#2f7d4a';
 
   var PALETTE = [
     '#4a5580', '#7a8bb5', '#b08d57', '#5d8a7a',
@@ -144,6 +148,63 @@
     return typeof v === 'number' && isFinite(v);
   }
 
+  function normalizeChartType(type) {
+    var t = String(type || '').toLowerCase();
+    if (t === 'kline') return 'candlestick';
+    return t;
+  }
+
+  function parseOhlcItem(item) {
+    if (!Array.isArray(item) || item.length < 4) return null;
+    var open = item[0];
+    var close = item[1];
+    var low = item[2];
+    var high = item[3];
+    if (![open, close, low, high].every(isNum)) return null;
+    return [open, close, low, high];
+  }
+
+  function parseCandlestickSpec(spec, out) {
+    if (!Array.isArray(spec.categories) || !spec.categories.length) {
+      return { error: 'K线图缺少 categories 数组' };
+    }
+    if (!Array.isArray(spec.ohlc) || !spec.ohlc.length) {
+      return { error: 'K线图缺少 ohlc 数组' };
+    }
+    if (spec.categories.length !== spec.ohlc.length) {
+      return { error: 'categories 与 ohlc 长度须一致' };
+    }
+    if (spec.categories.length > MAX_CANDLESTICK) {
+      return { error: 'K线根数过多（上限 ' + MAX_CANDLESTICK + '）' };
+    }
+    var categories = [];
+    var ohlc = [];
+    var volumes = null;
+    var hasVolumes = Array.isArray(spec.volumes);
+    if (hasVolumes && spec.volumes.length !== spec.categories.length) {
+      return { error: 'volumes 与 categories 长度须一致' };
+    }
+    if (hasVolumes) volumes = [];
+
+    for (var i = 0; i < spec.categories.length; i++) {
+      var candle = parseOhlcItem(spec.ohlc[i]);
+      if (!candle) {
+        return { error: 'ohlc[' + i + '] 须为 [open, close, low, high] 数字数组' };
+      }
+      categories.push(String(spec.categories[i]));
+      ohlc.push(candle);
+      if (hasVolumes) {
+        var vol = spec.volumes[i];
+        volumes.push(isNum(vol) ? vol : null);
+      }
+    }
+    out.categories = categories;
+    out.ohlc = ohlc;
+    out.volumes = volumes;
+    out.unit = out.unit || '元';
+    return { spec: out };
+  }
+
   function parseSpec(encoded) {
     if (!encoded) return { error: '图表数据为空' };
     var raw;
@@ -162,8 +223,8 @@
     if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
       return { error: '图表数据格式不正确' };
     }
-    var type = String(spec.type || '').toLowerCase();
-    if (['line', 'bar', 'area', 'pie'].indexOf(type) < 0) {
+    var type = normalizeChartType(spec.type);
+    if (['line', 'bar', 'area', 'pie', 'candlestick'].indexOf(type) < 0) {
       return { error: '不支持的图表类型：' + (spec.type || '未指定') };
     }
     var out = {
@@ -174,6 +235,10 @@
       source: spec.source ? String(spec.source) : '',
       stack: !!spec.stack
     };
+
+    if (type === 'candlestick') {
+      return parseCandlestickSpec(spec, out);
+    }
 
     if (type === 'pie') {
       if (!Array.isArray(spec.data) || !spec.data.length) {
@@ -224,7 +289,21 @@
   function dataTableHtml(spec) {
     var head = '';
     var rows = '';
-    if (spec.type === 'pie') {
+    if (spec.type === 'candlestick') {
+      var hasVol = Array.isArray(spec.volumes);
+      head = '<tr><th>日期</th><th>开</th><th>高</th><th>低</th><th>收</th>' +
+        (hasVol ? '<th>成交量</th>' : '') + '</tr>';
+      rows = spec.categories.map(function (c, i) {
+        var o = spec.ohlc[i];
+        return '<tr><td>' + esc(c) + '</td>' +
+          '<td>' + esc(fmtNumber(o[0], '')) + '</td>' +
+          '<td>' + esc(fmtNumber(o[3], '')) + '</td>' +
+          '<td>' + esc(fmtNumber(o[2], '')) + '</td>' +
+          '<td>' + esc(fmtNumber(o[1], '')) + '</td>' +
+          (hasVol ? '<td>' + esc(fmtNumber(spec.volumes[i], '')) + '</td>' : '') +
+          '</tr>';
+      }).join('');
+    } else if (spec.type === 'pie') {
       head = '<tr><th>' + esc('项目') + '</th><th>' + esc(spec.unit ? '数值(' + spec.unit + ')' : '数值') + '</th></tr>';
       rows = spec.data.map(function (d) {
         return '<tr><td>' + esc(d.name) + '</td><td>' + esc(fmtNumber(d.value, '')) + '</td></tr>';
@@ -249,12 +328,183 @@
 
   /* ---------------- 4. ECharts 配置 ---------------- */
 
+  function buildCandlestickOption(spec, text2, text3, border) {
+    var hasVol = Array.isArray(spec.volumes);
+    var unit = spec.unit || '';
+    var option = {
+      animation: false,
+      color: PALETTE,
+      textStyle: {
+        fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif',
+        fontSize: 12
+      },
+      legend: { show: false },
+      axisPointer: { link: [{ xAxisIndex: 'all' }] },
+      tooltip: {
+        trigger: 'axis',
+        confine: true,
+        backgroundColor: '#ffffff',
+        borderColor: border,
+        textStyle: { color: text2, fontSize: 12 },
+        axisPointer: { type: 'cross' },
+        formatter: function (params) {
+          if (!params || !params.length) return '';
+          var idx = params[0].dataIndex;
+          var ohlc = spec.ohlc[idx];
+          if (!ohlc) return '';
+          var lines = [
+            esc(spec.categories[idx]),
+            '开：' + esc(fmtNumber(ohlc[0], unit)),
+            '收：' + esc(fmtNumber(ohlc[1], unit)),
+            '低：' + esc(fmtNumber(ohlc[2], unit)),
+            '高：' + esc(fmtNumber(ohlc[3], unit))
+          ];
+          if (hasVol) {
+            lines.push('量：' + esc(fmtNumber(spec.volumes[idx], '')));
+          }
+          return lines.join('<br/>');
+        }
+      },
+      dataZoom: [
+        { type: 'inside', xAxisIndex: hasVol ? [0, 1] : [0], start: 0, end: 100 },
+        {
+          type: 'slider',
+          xAxisIndex: hasVol ? [0, 1] : [0],
+          height: 18,
+          bottom: 4,
+          borderColor: border,
+          fillerColor: 'rgba(74, 85, 128, 0.12)',
+          handleSize: '80%',
+          textStyle: { color: text3, fontSize: 10 }
+        }
+      ]
+    };
+
+    if (hasVol) {
+      option.grid = [
+        { left: 8, right: 16, top: unit ? 28 : 12, height: '52%', containLabel: true },
+        { left: 8, right: 16, top: '68%', height: '16%', containLabel: true }
+      ];
+      option.xAxis = [
+        {
+          type: 'category',
+          data: spec.categories,
+          boundaryGap: true,
+          axisLine: { lineStyle: { color: border } },
+          axisTick: { show: false },
+          axisLabel: { show: false },
+          min: 'dataMin',
+          max: 'dataMax'
+        },
+        {
+          type: 'category',
+          gridIndex: 1,
+          data: spec.categories,
+          boundaryGap: true,
+          axisLine: { lineStyle: { color: border } },
+          axisTick: { show: false },
+          axisLabel: { color: text3, fontSize: 10, hideOverlap: true },
+          min: 'dataMin',
+          max: 'dataMax'
+        }
+      ];
+      option.yAxis = [
+        {
+          type: 'value',
+          name: unit,
+          scale: true,
+          nameTextStyle: { color: text3, fontSize: 11 },
+          axisLabel: { color: text3, fontSize: 11 },
+          axisLine: { show: false },
+          splitLine: { lineStyle: { color: border, type: 'dashed' } }
+        },
+        {
+          type: 'value',
+          gridIndex: 1,
+          scale: true,
+          axisLabel: { color: text3, fontSize: 10, showMaxLabel: false },
+          axisLine: { show: false },
+          splitLine: { show: false }
+        }
+      ];
+      option.series = [
+        {
+          name: 'K线',
+          type: 'candlestick',
+          data: spec.ohlc,
+          itemStyle: {
+            color: UP_COLOR,
+            color0: DOWN_COLOR,
+            borderColor: UP_COLOR,
+            borderColor0: DOWN_COLOR
+          }
+        },
+        {
+          name: '成交量',
+          type: 'bar',
+          xAxisIndex: 1,
+          yAxisIndex: 1,
+          data: spec.volumes.map(function (v, i) {
+            var candle = spec.ohlc[i];
+            var up = candle && candle[1] >= candle[0];
+            return {
+              value: v,
+              itemStyle: { color: up ? UP_COLOR : DOWN_COLOR, opacity: 0.7 }
+            };
+          }),
+          barMaxWidth: 10
+        }
+      ];
+    } else {
+      option.grid = {
+        left: 8,
+        right: 16,
+        top: unit ? 28 : 12,
+        bottom: 36,
+        containLabel: true
+      };
+      option.xAxis = {
+        type: 'category',
+        data: spec.categories,
+        boundaryGap: true,
+        axisLabel: { color: text3, fontSize: 11, hideOverlap: true },
+        axisLine: { lineStyle: { color: border } },
+        axisTick: { show: false }
+      };
+      option.yAxis = {
+        type: 'value',
+        name: unit,
+        scale: true,
+        nameTextStyle: { color: text3, fontSize: 11 },
+        axisLabel: { color: text3, fontSize: 11 },
+        axisLine: { show: false },
+        splitLine: { lineStyle: { color: border, type: 'dashed' } }
+      };
+      option.series = [{
+        name: 'K线',
+        type: 'candlestick',
+        data: spec.ohlc,
+        itemStyle: {
+          color: UP_COLOR,
+          color0: DOWN_COLOR,
+          borderColor: UP_COLOR,
+          borderColor0: DOWN_COLOR
+        }
+      }];
+    }
+    return option;
+  }
+
   function buildOption(spec) {
     var text2 = cssVar('--c-text-2', '#4a4a4a');
     var text3 = cssVar('--c-text-3', '#7a7a7a');
     var border = cssVar('--c-border', '#e2e4e8');
     var unit = spec.unit || '';
     var valueFormatter = function (v) { return fmtNumber(v, unit); };
+
+    if (spec.type === 'candlestick') {
+      return buildCandlestickOption(spec, text2, text3, border);
+    }
 
     var option = {
       color: PALETTE,
@@ -381,8 +631,12 @@
     var foot = spec.source
       ? '<div class="md-chart-source">数据来源：' + esc(spec.source) + '</div>'
       : '';
+    var canvasClass = 'md-chart-canvas';
+    if (spec.type === 'candlestick' && Array.isArray(spec.volumes)) {
+      canvasClass += ' md-chart-canvas--kline';
+    }
     return head +
-      '<div class="md-chart-canvas"></div>' +
+      '<div class="' + canvasClass + '"></div>' +
       dataTableHtml(spec) +
       foot;
   }
