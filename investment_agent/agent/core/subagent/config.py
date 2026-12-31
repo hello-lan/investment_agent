@@ -233,12 +233,12 @@ def resolve_subagent_runtime_config(
         getattr(parent, "runtime_context_compression_enabled", True)
     )
     parent_trim = int(getattr(parent, "context_trim_token_threshold", 0) or 0)
-    parent_offload_threshold = int(getattr(parent, "offload_threshold", 800) or 800)
+    parent_offload_threshold = int(getattr(parent, "offload_threshold", 8000) or 8000)
     parent_offload_strategy = (
         getattr(parent, "offload_summary_strategy", None)
         or OffloadSummaryStrategy.TRUNCATE
     )
-    parent_offload_chars = int(getattr(parent, "offload_summary_chars", 200) or 200)
+    parent_offload_chars = int(getattr(parent, "offload_summary_chars", 600) or 600)
     parent_single_turn_output = getattr(parent, "max_single_turn_output_tokens", None)
 
     token_budget = int(
@@ -341,7 +341,9 @@ def build_child_runtime_compressor(
         summary_chars=resolved.offload_summary_chars,
         provider=parent.provider,
     )
-    return CompressRuntimeCompressor(keep_recent=3, offloader=offloader)
+    return CompressRuntimeCompressor(
+        keep_recent=3, offloader=offloader, provider=parent.provider,
+    )
 
 
 def merge_engine_subagent_block(

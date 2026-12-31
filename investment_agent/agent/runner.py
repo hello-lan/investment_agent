@@ -334,6 +334,7 @@ class AgentRunner:
             )
             runtime_compressor = CompressRuntimeCompressor(
                 offloader=offloader,
+                provider=config.provider,
             )
         else:
             runtime_compressor = NoOpRuntimeCompressor()

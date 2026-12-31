@@ -1,6 +1,7 @@
 """工具执行器 + 死循环检测。
 
-普通工具按顺序串行；同一步内连续的「用户定义 Subagent」并行执行
+同一步内连续的 L0 只读工具并行执行；写操作与未分级工具仍串行。
+同一步内连续的「用户定义 Subagent」并行执行
 （并发上限 max_parallel_subagents），各自使用独立 token 预算。
 """
 
@@ -119,17 +120,30 @@ class LoopDetector:
         }
 
 
+_SERIAL_TOOLS = {
+    "write_file", "run_command", "run_python_script", "propose_plan",
+}
+
+
 def _is_delegation_call(tc: ToolCall, engine) -> bool:
     return tc.name in engine.mounted_subagents
+
+
+def _is_parallel_safe(tc: ToolCall, engine) -> bool:
+    if _is_delegation_call(tc, engine) or tc.name in _SERIAL_TOOLS:
+        return False
+    risk = int((getattr(engine, "tool_risk_levels", {}) or {}).get(tc.name, 1) or 0)
+    return risk <= 0
 
 
 # ── 工具执行器 ─────────────────────────────────────────────────────────
 
 class ToolExecutor:
-    """工具执行器：普通工具串行；同一步内连续的 Subagent 委派并行执行。
+    """工具执行器：连续 L0 只读工具并行；写操作串行；连续 Subagent 委派并行。
 
-    并行规则：按原始调用顺序扫描，遇到「连续的一段委派调用」时整段并发跑
-    （上限 max_parallel_subagents）；普通工具是屏障，保证读写顺序不变。
+    并行规则：按原始调用顺序扫描，连续的 L0 工具整段并发跑；
+    遇到「连续的一段委派调用」时整段并发跑（上限 max_parallel_subagents）；
+    写操作与未分级工具是屏障，保证读写顺序不变。
     结果按原始调用顺序回填 tool_results，事件按完成先后流式透传。
     """
 
@@ -142,6 +156,22 @@ class ToolExecutor:
         i = 0
         while i < total:
             tc = tool_calls[i]
+            if _is_parallel_safe(tc, engine):
+                batch: list[ToolCall] = []
+                j = i
+                while j < total and _is_parallel_safe(tool_calls[j], engine):
+                    batch.append(tool_calls[j])
+                    j += 1
+                if len(batch) == 1:
+                    async for event in self._run_plain_tool(engine, batch[0], tool_results):
+                        yield event
+                else:
+                    async for event in self._run_plain_tools_parallel(
+                        engine, batch, tool_results,
+                    ):
+                        yield event
+                i = j
+                continue
             if not _is_delegation_call(tc, engine):
                 async for event in self._run_plain_tool(engine, tc, tool_results):
                     yield event
@@ -202,6 +232,53 @@ class ToolExecutor:
             "tool_use_id": tc.id,
             "content": result,
         })
+
+    async def _run_plain_tools_parallel(
+        self,
+        engine: "BaseLoopEngine",
+        batch: list[ToolCall],
+        tool_results: list[dict],
+    ) -> AsyncGenerator[dict, None]:
+        """同一步内连续的只读工具并行执行，结果按原顺序回填。"""
+        for tc in batch:
+            yield {"type": EventType.TOOL_CALL, "tool": tc.name, "input": tc.input}
+
+        started = time.monotonic()
+
+        async def _run_one(tc: ToolCall) -> tuple[str, bool, int]:
+            t0 = time.monotonic()
+            handler = engine.tool_handlers.get(tc.name)
+            is_error = False
+            if not handler:
+                result = f"Tool '{tc.name}' not found."
+                is_error = True
+            else:
+                try:
+                    result = str(await handler(**tc.input))
+                except Exception as e:
+                    result = f"Tool error: {e}"
+                    is_error = True
+            duration_ms = int((time.monotonic() - t0) * 1000)
+            return result, is_error, duration_ms
+
+        outcomes = await asyncio.gather(*[_run_one(tc) for tc in batch])
+        for tc, (result, is_error, duration_ms) in zip(batch, outcomes):
+            yield {
+                "type": EventType.TOOL_RESULT,
+                "tool": tc.name,
+                "output": result,
+                "duration_ms": duration_ms,
+                "is_error": is_error,
+            }
+            tool_results.append({
+                "type": EventType.TOOL_RESULT,
+                "tool_use_id": tc.id,
+                "content": result,
+            })
+        _log.debug(
+            "[ToolExecutor] parallel readonly batch=%d duration_ms=%d",
+            len(batch), int((time.monotonic() - started) * 1000),
+        )
 
     # ── Subagent 委派（同段并行）─────────────────────────────────────
 

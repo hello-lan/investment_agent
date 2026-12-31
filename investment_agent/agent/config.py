@@ -27,9 +27,9 @@ class EngineConfig:
     context_trim_token_threshold: int = 0  # input_tokens 超过此阈值时触发安全压缩（0=禁用）
     max_subagent_depth: int = 3
     max_parallel_subagents: int = MAX_PARALLEL_SUBAGENTS_DEFAULT
-    offload_threshold: int = 800
+    offload_threshold: int = 8000
     offload_summary_strategy: str = OffloadSummaryStrategy.TRUNCATE
-    offload_summary_chars: int = 200
+    offload_summary_chars: int = 600
     subagent_workspace_dir: str = SUBAGENT_WORKSPACE_DIR_DEFAULT
 
 
@@ -70,9 +70,9 @@ class AgentRunConfig:
     context_trim_token_threshold: int = 0
 
     # ── 上下文卸载参数 ──
-    offload_threshold: int = 800
+    offload_threshold: int = 8000
     offload_summary_strategy: str = OffloadSummaryStrategy.TRUNCATE
-    offload_summary_chars: int = 200
+    offload_summary_chars: int = 600
 
     # ── Agent 级工具选择（保存的就是完整勾选结果）──
     tools: list[str] = field(default_factory=list)

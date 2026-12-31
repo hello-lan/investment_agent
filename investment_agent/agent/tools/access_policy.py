@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 
 # 系统设备路径白名单（允许访问，不检查 ROOT_DIR 限制）
 _SYSTEM_PATHS_UNIX = {"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr"}
@@ -44,7 +45,13 @@ _RUN_COMMAND_PROMPT = """
 # ── 安全不变量（硬编码，不可由 Agent 配置覆盖）──
 
 # 顶层目录名：读写全拒
-_HARD_DENY_TOP_DIRS = {"investment_agent"}
+_HARD_DENY_TOP_DIRS = {"investment_agent", ".git", ".claude"}
+_HARD_DENY_FILES = {"data/agent.db", "daemon.json"}
+_WRITE_COMMANDS = {
+    "rm", "rmdir", "mv", "cp", "tee", "mkdir", "touch", "chmod", "chown",
+    "del", "erase", "move", "copy", "rd", "md", "ren", "ni",
+    "set-content", "out-file", "add-content", "sc",
+}
 
 # extensions/ 下允许只读的子目录模式：extensions/skills/{name}/
 # 其中 {name} 必须在 Agent 的 _skill_names 中
@@ -90,14 +97,11 @@ class AccessPolicy:
         if self._unrestricted:
             return None
 
-        # 拆分命令（考虑 | ; && ||）
-        tokens = (
-            command.replace("|", " ")
-                   .replace(";", " ")
-                   .replace("&&", " ")
-                   .replace("||", " ")
-                   .split()
-        )
+        literal_error = self._scan_protected_literals(command)
+        if literal_error:
+            return literal_error
+
+        tokens = self._extract_tokens(command)
 
         for token in tokens:
             if not self._is_path_like(token):
@@ -144,6 +148,31 @@ class AccessPolicy:
 
         return None  # 未命中任何禁止规则，放行
 
+    def _scan_protected_literals(self, command: str) -> str | None:
+        """直接扫描命令文本中的受保护路径，防止引号/代码片段绕过。"""
+        text = command.replace("\\", "/")
+        if re.search(r"(^|[^A-Za-z0-9_])investment_agent/", text):
+            return "权限拒绝: 不允许访问项目源码目录 'investment_agent/'"
+        if re.search(r"(^|[^A-Za-z0-9_])\.git(/|$)", text):
+            return "权限拒绝: 不允许访问 '.git'"
+        if "data/agent.db" in text:
+            return "权限拒绝: 不允许访问敏感文件 'data/agent.db'"
+        return None
+
+    def _extract_tokens(self, command: str) -> list[str]:
+        """抽出命令中的候选路径：shell 词、引号内容和重定向目标。"""
+        tokens: list[str] = []
+        try:
+            tokens.extend(shlex.split(command, posix=True))
+        except ValueError:
+            tokens.extend(command.split())
+
+        for match in re.finditer(r"""(['"])(.*?)\1""", command):
+            tokens.append(match.group(2))
+        for match in re.finditer(r"(?:^|[\s])(?:>>?|2>>?)\s*([^\s]+)", command):
+            tokens.append(match.group(1).strip("'\""))
+        return tokens
+
     # ── deny list 核心逻辑 ─────────────────────────────────────────────
 
     def _check_deny_list(
@@ -152,9 +181,13 @@ class AccessPolicy:
         """检查路径是否命中禁止目录。返回错误信息或 None。"""
         rel_parts = rel_path.replace("\\", "/").split("/")
 
+        rel_posix = rel_path.replace("\\", "/")
+        if rel_posix in _HARD_DENY_FILES:
+            return f"权限拒绝: 不允许访问敏感文件 '{rel_path}'"
+
         # 硬拒绝：investment_agent/ — 读写全拒
         if rel_parts[0] in _HARD_DENY_TOP_DIRS:
-            return f"权限拒绝: 不允许访问项目源码目录 '{rel_path}'"
+            return f"权限拒绝: 不允许访问受保护目录 '{rel_path}'"
 
         # extensions/ 规则
         if rel_parts[0] == "extensions":
@@ -259,6 +292,9 @@ class AccessPolicy:
         """启发式判断 token 是否为文件路径。"""
         if token.startswith("-"):
             return False
+        lowered = token.lower()
+        if lowered.startswith("http://") or lowered.startswith("https://"):
+            return False
 
         # 裸 "/" / "\" 不是合法路径引用（除号、cmd 行续写残留等）
         if token in {"/", "\\"}:
@@ -275,12 +311,13 @@ class AccessPolicy:
         if "（" in token or "）" in token:
             return False
 
+        # 含路径分隔符的片段即使像代码也要检查，避免 python -c 绕过
+        if "/" in token or "\\" in token or ".." in token:
+            return True
+
         # 跳过含不匹配引号或括号的 token（大概率是代码片段，非 shell 路径）
         if self._looks_like_code(token):
             return False
-
-        if "/" in token or "\\" in token or ".." in token:
-            return True
         abs_path = os.path.join(self.project_root, token)
         return os.path.exists(abs_path)
 
@@ -320,22 +357,24 @@ class AccessPolicy:
         return False
 
     def _looks_like_write(self, command: str, path_token: str) -> bool:
-        """启发式判断命令是否对路径执行写操作。"""
-        write_indicators = [
-            f"rm {path_token}",
-            f"rm -rf {path_token}",
-            f"rm -f {path_token}",
-            "mv ",
-            "cp ",
-            f"> {path_token}",
-            f">> {path_token}",
-            f"tee {path_token}",
-            "sed -i",
-            "sed --in-place",
-            "mkdir ",
-        ]
-        cmd_lower = command.lower()
-        return any(ind in cmd_lower for ind in write_indicators)
+        """判断命令是否对路径执行写操作。"""
+        if re.search(r"(?:^|[\s])(?:>>?|2>>?)\s*" + re.escape(path_token), command):
+            return True
+        if "sed -i" in command.lower() or "sed --in-place" in command.lower():
+            return True
+
+        segments = re.split(r"\s*(?:&&|\|\||\||;)\s*", command)
+        for segment in segments:
+            try:
+                words = shlex.split(segment, posix=True)
+            except ValueError:
+                words = segment.split()
+            if not words:
+                continue
+            verb = os.path.basename(words[0]).lower()
+            if verb in _WRITE_COMMANDS:
+                return True
+        return False
 
     # ── 工厂方法 ──────────────────────────────────────────────────────
 

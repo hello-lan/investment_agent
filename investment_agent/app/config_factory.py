@@ -170,11 +170,11 @@ def _resolve_engine_params(agent_cfg: dict | None) -> dict:
         "max_parallel_subagents": _resolve_preferring_agent(
             agent_cfg, global_cfg, "max_parallel_subagents", MAX_PARALLEL_SUBAGENTS_DEFAULT,
         ),
-        "offload_threshold": _resolve_preferring_agent(agent_cfg, global_cfg, "offload_threshold", 800),
+        "offload_threshold": _resolve_preferring_agent(agent_cfg, global_cfg, "offload_threshold", 8000),
         "offload_summary_strategy": _resolve_preferring_agent(
             agent_cfg, global_cfg, "offload_summary_strategy", OffloadSummaryStrategy.TRUNCATE,
         ),
-        "offload_summary_chars": _resolve_preferring_agent(agent_cfg, global_cfg, "offload_summary_chars", 200),
+        "offload_summary_chars": _resolve_preferring_agent(agent_cfg, global_cfg, "offload_summary_chars", 600),
         "subagent_workspace_dir": _resolve_preferring_agent(
             agent_cfg, global_cfg, "subagent_workspace_dir", SUBAGENT_WORKSPACE_DIR_DEFAULT,
         ),

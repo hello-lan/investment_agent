@@ -62,6 +62,12 @@ _DISCOURSE_MARKERS = (
 DEFAULT_TOOL_OFFLOAD_THRESHOLDS: dict[str, int] = {
     "Skill": 20_000,
     "read_file": 20_000,
+    "search_text": 8_000,
+    "list_files": 6_000,
+    "run_python_script": 12_000,
+    "run_command": 8_000,
+    "write_file": 4_000,
+    "group_task_reader": 12_000,
 }
 
 
@@ -75,9 +81,9 @@ class ContextOffloader:
     def __init__(
         self,
         offload_dir: str,
-        threshold: int = 800,
+        threshold: int = 8000,
         summary_strategy: str = OffloadSummaryStrategy.TRUNCATE,
-        summary_chars: int = 200,
+        summary_chars: int = 600,
         provider: "ModelProvider | None" = None,
         tool_thresholds: dict[str, int] | None = None,
         exempt_tools: set[str] | None = None,

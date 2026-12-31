@@ -7,12 +7,22 @@ RuntimeCompressor 在引擎循环运行时逐步释放上下文空间。
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import logging
 from typing import TYPE_CHECKING
 
 from .token_utils import truncate_text
 
 if TYPE_CHECKING:
     from .context_offloader import ContextOffloader
+    from ..llm.provider import ModelProvider
+
+_log = logging.getLogger(__name__)
+
+_SEMANTIC_COMPACT_PROMPT = (
+    "请把以下较早的对话压缩成一份可继续工作的摘要。"
+    "必须保留：用户目标、已确认的关键数据与结论、已完成步骤、未完成事项、"
+    "文件或 artifact 路径。不要编造数字。用简洁中文分点写出。"
+)
 
 
 class RuntimeCompressor(ABC):
@@ -42,9 +52,11 @@ class CompressRuntimeCompressor(RuntimeCompressor):
         self,
         keep_recent: int = 5,
         offloader: "ContextOffloader | None" = None,
+        provider: "ModelProvider | None" = None,
     ):
         self._keep_recent = keep_recent
         self._offloader = offloader
+        self._provider = provider
 
     @staticmethod
     def _collect_tool_names(messages: list[dict]) -> dict[str, str]:
@@ -117,7 +129,81 @@ class CompressRuntimeCompressor(RuntimeCompressor):
             else:
                 trimmed.append(msg)
 
-        return trimmed
+        return await self._semantic_compact(trimmed)
+
+    async def _semantic_compact(self, messages: list[dict]) -> list[dict]:
+        """机械卸载之后，若仍有较多旧回合，再用模型做一次摘要。"""
+        if self._provider is None or len(messages) <= 1:
+            return messages
+        assistant_indices = [
+            i for i, m in enumerate(messages) if m.get("role") == "assistant"
+        ]
+        if len(assistant_indices) <= self._keep_recent:
+            return messages
+        retain_from = assistant_indices[-(self._keep_recent)]
+        if retain_from <= 1:
+            return messages
+
+        old = messages[1:retain_from]
+        transcript = self._render_for_summary(old)
+        if len(transcript) < 400:
+            return messages
+        try:
+            resp = await self._provider.chat(
+                messages=[{
+                    "role": "user",
+                    "content": _SEMANTIC_COMPACT_PROMPT + "\n\n" + transcript,
+                }],
+                system="你负责压缩投研助手的旧对话，只保留继续任务所需的事实。",
+                max_tokens=800,
+                temperature=0.2,
+            )
+            summary = (resp.content or "").strip()
+        except Exception:
+            _log.warning("semantic compact failed", exc_info=True)
+            return messages
+        if not summary:
+            return messages
+        first = dict(messages[0])
+        note = "[上下文摘要]\n" + summary
+        content = first.get("content", "")
+        if isinstance(content, str):
+            first["content"] = (content + "\n\n" + note).strip()
+        elif isinstance(content, list):
+            first["content"] = list(content) + [{"type": "text", "text": note}]
+        else:
+            first["content"] = note
+        compacted = [first]
+        compacted.extend(messages[retain_from:])
+        return compacted
+
+    @staticmethod
+    def _render_for_summary(messages: list[dict]) -> str:
+        parts: list[str] = []
+        for msg in messages:
+            role = msg.get("role", "")
+            content = msg.get("content", "")
+            if isinstance(content, str):
+                text = content
+            elif isinstance(content, list):
+                chunks = []
+                for block in content:
+                    if not isinstance(block, dict):
+                        continue
+                    btype = block.get("type")
+                    if btype == "text":
+                        chunks.append(str(block.get("text") or ""))
+                    elif btype == "tool_use":
+                        chunks.append(
+                            f"[tool_use {block.get('name')}] {block.get('input')}"
+                        )
+                    elif btype == "tool_result":
+                        chunks.append(str(block.get("content") or "")[:800])
+                text = "\n".join(chunks)
+            else:
+                text = str(content)
+            parts.append(f"{role}: {text[:1500]}")
+        return "\n\n".join(parts)[:20000]
 
     @staticmethod
     def _truncate_text(text: str, max_chars: int) -> str:

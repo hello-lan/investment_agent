@@ -11,9 +11,9 @@
     "skill_body_ttl": 600,
     "context_trim_token_threshold": 90000,
     "max_subagent_depth": 3,
-    "offload_threshold": 800,
+    "offload_threshold": 8000,
     "offload_summary_strategy": "truncate",
-    "offload_summary_chars": 200
+    "offload_summary_chars": 600
   },
   "context": {
     "model_max_tokens": null,

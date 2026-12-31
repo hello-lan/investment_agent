@@ -18,7 +18,14 @@ from ..execution.tool_executor import ToolExecutor, LoopDetector
 from .safety_checker import SafetyChecker
 from ...context.trimmer import ContextTrimmer
 from ...config import EngineConfig
-from ...prompts import DATE_NOTE, DATE_NOTE_RE, PROGRESS_EVAL, TRUNCATION_CONTINUE_PROMPT
+from ...prompts import (
+    DATE_NOTE,
+    DATE_NOTE_RE,
+    LOOP_RECOVERY_PROMPT,
+    PROGRESS_EVAL,
+    TRUNCATION_CONTINUE_PROMPT,
+    WRAP_UP_PROMPT,
+)
 from ...context.runtime_compressor import RuntimeCompressor
 
 _log = logging.getLogger(__name__)
@@ -139,6 +146,8 @@ class BaseLoopEngine:
         )
 
         self._messages: list[dict] = []
+        self._loop_recoveries = 0
+        self._force_no_tools = False
 
     # ── Token 计量（对外保持旧字段名，内部统一走 TokenMeter）──────────
 
@@ -234,6 +243,20 @@ class BaseLoopEngine:
     def interrupt(self) -> None:
         """发送中断信号，优雅停止当前任务"""
         self._run.interrupt.set()
+
+    @staticmethod
+    def _append_user_note(messages: list[dict], text: str) -> None:
+        """把系统提示并入最后一条 user 消息，避免连续两条 user 破坏协议。"""
+        if messages and messages[-1].get("role") == "user":
+            last = messages[-1]
+            content = last.get("content", "")
+            if isinstance(content, str):
+                last["content"] = (content + "\n\n" + text).strip()
+                return
+            if isinstance(content, list):
+                last["content"] = list(content) + [{"type": "text", "text": text}]
+                return
+        messages.append({"role": "user", "content": text})
 
     # ── 对外配置面 ────────────────────────────────────────────────────
     # 编排层（runner / subagent_runtime / 群聊 / 工具模块）只能通过以下
@@ -402,6 +425,8 @@ class BaseLoopEngine:
             self.loop_threshold, loop_whitelist,
         )
         step = 0
+        self._loop_recoveries = 0
+        self._force_no_tools = False
 
         messages = self.prepare_run(messages)
         self._messages = messages
@@ -465,8 +490,30 @@ class BaseLoopEngine:
                 self.on_tool_calls_received(response.tool_calls)
 
                 if loop_detector.check(response.tool_calls):
-                    self._messages = messages
-                    yield loop_detector.error_event()
+                    skipped = []
+                    for tc in response.tool_calls:
+                        skipped.append({
+                            "type": EventType.TOOL_RESULT,
+                            "tool_use_id": tc.id,
+                            "content": "检测到重复工具调用，本次已跳过。",
+                        })
+                        yield {
+                            "type": EventType.TOOL_RESULT,
+                            "tool": tc.name,
+                            "output": "检测到重复工具调用，本次已跳过。",
+                            "duration_ms": 0,
+                            "is_error": True,
+                        }
+                    messages.append({"role": "user", "content": skipped})
+                    if self._loop_recoveries < 1:
+                        self._loop_recoveries += 1
+                        self._append_user_note(messages, LOOP_RECOVERY_PROMPT)
+                        self._messages = messages
+                        continue
+                    self._force_no_tools = True
+                    self._append_user_note(messages, WRAP_UP_PROMPT)
+                    async for event in self._finish_without_tools(messages, step):
+                        yield event
                     return
 
                 self._tool_call_count += len(response.tool_calls)
@@ -508,8 +555,9 @@ class BaseLoopEngine:
                     yield self.build_done_event()
                     return
         else:
-            self._messages = messages
-            yield {"type": EventType.ERROR, "message": f"Max steps ({self.max_steps}) reached."}
+            self._append_user_note(messages, WRAP_UP_PROMPT)
+            async for event in self._finish_without_tools(messages, step):
+                yield event
 
     # ── 公共辅助方法 ─────────────────────────────────────────────────
 
@@ -542,6 +590,38 @@ class BaseLoopEngine:
             else:
                 msg["content"] = [{"type": "text", "text": date_note}] + content
 
+    async def _finish_without_tools(
+        self, messages: list[dict], step: int,
+    ) -> AsyncGenerator:
+        """额度用尽或死循环二次触发时，强制无工具收尾。"""
+        self._force_no_tools = True
+        response = None
+        async for event in self.call_model(messages, step):
+            if isinstance(event, _Value):
+                response = event.value
+            else:
+                yield event
+        self._force_no_tools = False
+        if not response:
+            self._messages = messages
+            yield {
+                "type": EventType.ERROR,
+                "message": f"Max steps ({self.max_steps}) reached.",
+            }
+            return
+        if response.tool_calls:
+            response.tool_calls = []
+        assistant_msg = self._build_assistant_message(response)
+        messages.append(assistant_msg)
+        self._messages = messages
+        if not (response.content or "").strip():
+            yield {
+                "type": EventType.TEXT_DELTA,
+                "step": step,
+                "content": "本轮执行额度已用尽，已根据现有结果收尾。",
+            }
+        yield self.build_done_event()
+
     async def _call_llm(self, messages: list[dict], step: int) -> AsyncGenerator:
         """调用 LLM，yield llm_request / llm_response / text_delta 事件。"""
         yield {
@@ -550,13 +630,15 @@ class BaseLoopEngine:
             "messages": messages,
         }
         system = self.system_prompt
-        tools = list(self.tools) if self.tools else None
+        tools = None if self._force_no_tools else (list(self.tools) if self.tools else None)
 
         chat_kwargs: dict = {
             "messages": self.provider.convert_messages(messages),
             "system": system,
             "tools": tools,
         }
+        if self._force_no_tools:
+            chat_kwargs["tool_choice"] = "none"
         if self.temperature is not None:
             chat_kwargs["temperature"] = self.temperature
         if self.max_single_turn_output_tokens is not None:
@@ -565,6 +647,7 @@ class BaseLoopEngine:
             chat_kwargs["thinking"] = self.think_mode
             if self.think_mode and self.reasoning_effort:
                 chat_kwargs["reasoning_effort"] = self.reasoning_effort
+
         try:
             response: LLMResponse = await self.provider.chat(**chat_kwargs)
         except Exception as e:
