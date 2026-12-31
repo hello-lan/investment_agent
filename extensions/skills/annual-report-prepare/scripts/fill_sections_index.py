@@ -30,6 +30,8 @@ def _valid_range(chapter: dict) -> bool:
 
 
 def _parent_allows_children(chapter: dict) -> bool:
+    if chapter.get("chapter_role") in {"profile", "mda"}:
+        return True
     key = semantic_key_for_chapter(chapter)
     if key in ALLOWED_CHILD_PARENT_KEYS:
         return True
@@ -143,8 +145,22 @@ def merge_indexes(primary: dict, fallback: dict) -> tuple[dict, dict]:
 
     result = dict(primary)
     result["chapters"] = merged_chapters
-    result["index_version"] = primary.get("index_version") or fallback.get("index_version") or 2
-    for field in ("report_file", "company", "ticker", "year"):
+    versions = [
+        value
+        for value in (primary.get("index_version"), fallback.get("index_version"))
+        if isinstance(value, int)
+    ]
+    result["index_version"] = max(versions or [2])
+    for field in (
+        "report_file",
+        "company",
+        "ticker",
+        "year",
+        "report_type",
+        "period_start",
+        "period_end",
+        "period_label",
+    ):
         if not result.get(field) and fallback.get(field) not in (None, ""):
             result[field] = fallback[field]
 

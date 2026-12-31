@@ -910,6 +910,169 @@ _HANDLERS = {
     "compare_peers": _compare_peers,
 }
 
+# 支持 --symbols-file 批跑的 action（按标的循环调用同一 handler）
+_BATCHABLE_ACTIONS = frozenset(_HANDLERS.keys())
+
+
+def _load_symbols_file(path_str: str) -> list[str]:
+    """从名单文件或 stdin 加载代码列表（领域无关批处理原语）。
+
+    支持：
+    - 纯文本：每行一个代码，``#`` 开头为注释
+    - CSV：含 code / symbol / 代码 列；否则取首列
+    - JSON：``["600519", ...]`` / ``{"symbols":[...]}`` / ``{"rows":[{"code":...}]}``
+    - ``path_str == "-"``：从 stdin 读上述任一格式
+    """
+    import sys
+
+    if path_str.strip() == "-":
+        text = sys.stdin.read()
+    else:
+        path = Path(path_str)
+        if not path.is_file():
+            raise FileNotFoundError(f"symbols-file 不存在: {path_str}")
+        text = path.read_text(encoding="utf-8")
+
+    text = text.strip()
+    if not text:
+        return []
+
+    # JSON
+    if text[0] in "{[":
+        data = json.loads(text)
+        if isinstance(data, list):
+            out = []
+            for item in data:
+                if isinstance(item, str):
+                    out.append(item.strip())
+                elif isinstance(item, dict):
+                    code = item.get("code") or item.get("symbol") or item.get("代码")
+                    if code:
+                        out.append(str(code).strip())
+            return [c for c in out if c]
+        if isinstance(data, dict):
+            if isinstance(data.get("symbols"), list):
+                return [str(x).strip() for x in data["symbols"] if str(x).strip()]
+            rows = data.get("rows")
+            if isinstance(rows, list):
+                out = []
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    code = row.get("code") or row.get("symbol") or row.get("代码")
+                    if code:
+                        out.append(str(code).strip())
+                return out
+        raise ValueError("symbols-file JSON 无法识别为代码列表")
+
+    # CSV / 纯文本
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    if not lines:
+        return []
+    header = lines[0].lower()
+    if "," in lines[0] and any(k in header for k in ("code", "symbol", "代码")):
+        cols = [c.strip().strip('"') for c in lines[0].split(",")]
+        key = None
+        for candidate in ("code", "symbol", "代码"):
+            for i, col in enumerate(cols):
+                if col.lower() == candidate or col == candidate:
+                    key = i
+                    break
+            if key is not None:
+                break
+        if key is None:
+            key = 0
+        out = []
+        for ln in lines[1:]:
+            parts = [c.strip().strip('"') for c in ln.split(",")]
+            if key < len(parts) and parts[key]:
+                out.append(parts[key])
+        return out
+
+    # 纯文本一行一码；若首行像 CSV 无识别表头则整列当代码
+    out = []
+    for ln in lines:
+        if "," in ln:
+            out.append(ln.split(",", 1)[0].strip().strip('"'))
+        else:
+            out.append(ln)
+    return [c for c in out if c]
+
+
+def _build_handler_kwargs(args, symbol: str) -> dict:
+    handler = _HANDLERS[args.action]
+    kwargs = {"symbol": symbol}
+    params = inspect.signature(handler).parameters
+    if "period" in params:
+        kwargs["period"] = args.period
+    if "count" in params:
+        kwargs["count"] = args.count
+    if "peer_count" in params:
+        kwargs["peer_count"] = args.peer_count
+    if "years" in params:
+        kwargs["years"] = args.years
+    if "statement" in params:
+        kwargs["statement"] = args.statement
+    if "fields" in params:
+        kwargs["fields"] = args.fields
+    if "format" in params:
+        kwargs["format"] = args.format
+    return kwargs
+
+
+async def _run_batch(args, symbols: list[str]) -> str:
+    """对 symbols 逐个调用同一 action，汇总为 JSON；可选落盘。"""
+    if args.action not in _BATCHABLE_ACTIONS:
+        raise ValueError(f"action 不支持批处理: {args.action}")
+
+    handler = _HANDLERS[args.action]
+    results: list[dict] = []
+    errors: list[dict] = []
+    for symbol in symbols:
+        kwargs = _build_handler_kwargs(args, symbol)
+        try:
+            output = await handler(**kwargs)
+            entry = {"symbol": symbol, "ok": True}
+            # 尽量保留结构化 JSON；表格则原样放入 output
+            if isinstance(output, str):
+                text = output.strip()
+                if text.startswith("{") or text.startswith("["):
+                    try:
+                        entry["data"] = json.loads(text)
+                    except json.JSONDecodeError:
+                        entry["output"] = output
+                else:
+                    entry["output"] = output
+            else:
+                entry["data"] = output
+            results.append(entry)
+        except Exception as exc:
+            errors.append({"symbol": symbol, "ok": False, "error": str(exc)})
+
+    payload = {
+        "action": args.action,
+        "symbols_requested": len(symbols),
+        "ok_count": len(results),
+        "error_count": len(errors),
+        "results": results,
+        "errors": errors,
+    }
+
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        return (
+            f"artifact: {out_path.as_posix()}\n"
+            f"action={args.action} symbols={len(symbols)} "
+            f"ok={len(results)} failed={len(errors)}"
+        )
+
+    return json.dumps(payload, ensure_ascii=False, indent=2)
+
 
 def main():
     parser = argparse.ArgumentParser(description="A股上市公司行情与财务数据查询")
@@ -918,7 +1081,23 @@ def main():
         choices=list(_HANDLERS.keys()),
         help="操作类型"
     )
-    parser.add_argument("--symbol", required=True, help="股票/指数代码，如 600519")
+    parser.add_argument(
+        "--symbol", default="",
+        help="股票/指数代码，如 600519；与 --symbols-file 二选一",
+    )
+    parser.add_argument(
+        "--symbols-file", default="",
+        help=(
+            "批处理名单文件路径（或 '-' 读 stdin）。"
+            "支持：每行一码 / CSV(code|symbol|代码列) / "
+            "JSON 数组或 {symbols:[...]} / {rows:[{code:...}]}。"
+            "与 --symbol 二选一；大批量建议配合 --output 落盘"
+        ),
+    )
+    parser.add_argument(
+        "--output", default="",
+        help="批处理结果 JSON 输出路径（须在 data/ 下）；提供后 stdout 只打 artifact 摘要",
+    )
     parser.add_argument(
         "--period", default="daily", choices=["daily", "weekly", "monthly"],
         help="行情周期（仅 get_stock_price，默认 daily）",
@@ -949,24 +1128,26 @@ def main():
     )
     args = parser.parse_args()
 
-    handler = _HANDLERS[args.action]
-    kwargs = {"symbol": args.symbol}
-    params = inspect.signature(handler).parameters
-    if "period" in params:
-        kwargs["period"] = args.period
-    if "count" in params:
-        kwargs["count"] = args.count
-    if "peer_count" in params:
-        kwargs["peer_count"] = args.peer_count
-    if "years" in params:
-        kwargs["years"] = args.years
-    if "statement" in params:
-        kwargs["statement"] = args.statement
-    if "fields" in params:
-        kwargs["fields"] = args.fields
-    if "format" in params:
-        kwargs["format"] = args.format
+    symbol = (args.symbol or "").strip()
+    symbols_file = (args.symbols_file or "").strip()
+    if bool(symbol) == bool(symbols_file):
+        parser.error("必须且只能指定 --symbol 或 --symbols-file 之一")
 
+    if symbols_file:
+        symbols = _load_symbols_file(symbols_file)
+        if not symbols:
+            raise SystemExit("symbols-file 未解析到任何代码")
+        # 批处理默认用 json 便于下游汇总（单票 table 在批量下难用）
+        if args.format == "table" and args.action in {
+            "get_stock_price", "get_market_index",
+            "get_index_constituents", "get_dividend_history",
+        }:
+            args.format = "json"
+        print(asyncio.run(_run_batch(args, symbols)))
+        return
+
+    kwargs = _build_handler_kwargs(args, symbol)
+    handler = _HANDLERS[args.action]
     result = asyncio.run(handler(**kwargs))
     print(result)
 

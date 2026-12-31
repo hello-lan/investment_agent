@@ -342,8 +342,12 @@ def main():
     for code, reports in results.items():
         if reports:
             years = sorted(set(r.get("year") for r in reports if r.get("year")))
+            report_types = sorted(set(r.get("report_type") for r in reports if r.get("report_type")))
             sources = set(r.get("source", "?") for r in reports)
-            print(f"   {code}: {len(reports)} 个文件, 年份: {years}, 来源: {', '.join(sources)}")
+            print(
+                f"   {code}: {len(reports)} 个文件, 年份: {years}, "
+                f"类型: {report_types or ['?']}, 来源: {', '.join(sources)}"
+            )
             for report in reports:
                 file_path = report.get("file_path")
                 if file_path:

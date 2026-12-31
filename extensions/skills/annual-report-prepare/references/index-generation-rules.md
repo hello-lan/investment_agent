@@ -25,15 +25,21 @@
 - 模型不得手写行号；只能从审查包候选 ID 中选择，或在模型失败后使用受控 `--manual-line`
 
 ## Output shape
+`templates/section-index-template.json` 是**半年报结构样例**（示意正整数行号）。年报将 `financial_report_review_report` 换为 `financial_report_audit_report`（标题 `财务报告-审计报告`），且会计政策通常为独立顶层节点（无 `contained_in`）。
+
 输出采用统一的 chapter 树结构：
 
 ```json
 {
-  "report_file": "reports/company-a/annual-report-2024.md",
+  "report_file": "data/reports/md/600519/600519_2025年半年度报告_2025.md",
   "company": "<company>",
   "ticker": "<ticker>",
-  "year": 2024,
-  "index_version": 2,
+  "year": 2025,
+  "report_type": "semiannual",
+  "period_start": "2025-01-01",
+  "period_end": "2025-06-30",
+  "period_label": "2025年半年度",
+  "index_version": 3,
   "chapters": []
 }
 ```
@@ -44,6 +50,20 @@
 - `line_start`
 - `line_end`
 - 可选 `children`
+- 普通顶层章节可选 `chapter_role`
+- 财务节点可选 `contained_in`
+
+### v3 报告期字段
+
+新生成索引使用 `index_version: 3`，并增加：
+
+- `report_type`：主路径为 `annual` / `semiannual`；`quarterly` 仅尽力下载/索引，不保证必需财务节点与 period 日期完整
+- `period_start`、`period_end`：报告期起止日期（年报常用 `YYYY-01-01`～`YYYY-12-31`，半年报常用 `YYYY-01-01`～`YYYY-06-30`）
+- `period_label`：如 `2025年半年度`、`2025年年度`
+
+普通顶层章节可带 `chapter_role`：`profile`、`mda`、`governance`、`important_matters`、`share_capital`、`bonds`、`other`。children 是否允许由角色决定，不再只依赖固定的 `chapter_02` / `chapter_03`。
+
+半年报的审阅报告使用 `financial_report_review_report`，不得复用 `financial_report_audit_report`。若会计政策只在合并附注内部出现，可让 `financial_report_accounting_policy` 的行号区间包含于附注，并写 `contained_in: financial_report_notes`。
 
 ## Core rule
 索引以**行号为主、标题为辅**：
@@ -52,6 +72,8 @@
 - `chapter_id` 提供稳定标识
 
 ## Top-level chapter rule
+顶层标题同时支持 `第X节` 和 `第X章`。若标准目录缺失，可使用可靠的一级 PDF 书签；封面、目录、封底和无意义前置页不得成为章节。
+
 ### 普通顶层章节
 第一步读取目录后：
 - 除最后一个 `财务报告` / `财务会计报告` 外，其余顶层章节都进入顶层 `chapters`
@@ -60,7 +82,7 @@
 
 ### 财务报告特殊处理
 最后一个 `财务报告` 不保留为父节点，而是只索引其下一层关键条目，并把它们提升到顶层：
-- `财务报告-审计报告`
+- `财务报告-审计报告`（年报）或 `财务报告-审阅报告`（半年报存在时）
 - `财务报告-合并资产负债表`
 - `财务报告-合并现金流量表`
 - `财务报告-合并利润表`
@@ -69,7 +91,7 @@
 
 其中：
 - 输出名称统一带 `财务报告-` 前缀
-- 但前缀后的标题部分应尽量保留原文实际命中名称
+- 前缀后的标题使用 canonical alias（如 `审阅报告`、`合并资产负债表`），证据原文仅用于定位行号；半年报审阅节点不得因书签写作「审计报告」而输出错误标题
 - 只有 `财务报告-合并报表附注` 允许再展开一层 `children`
 
 ## Second-level rule
@@ -114,9 +136,9 @@
 3. 在该窗口内融合书签、目录、Markdown 标题和 PDF 正文标题，搜索指定的关键条目
 4. 标题匹配覆盖同义标题族，例如 `合并资产负债表`、`合并及公司资产负债表`、`合并及母公司资产负债表`；年份前缀和 `(续)` 后缀不得影响匹配
 5. Markdown 漏转标题时，允许用 PDF 正文标题把 `line_start` 定位到对应页的首个有效正文/表格行
-6. 标题缺失时，使用报表内容签名兜底；内容签名只在审计报告之后的财务区域内生效
-7. 财务条目必须按 `审计报告 → 资产负债表 → 利润表 → 现金流量表 → 会计政策 → 合并附注` 的顺序递增
-8. 对命中的真实标题统一加 `财务报告-` 前缀输出
+6. 标题缺失时，使用报表内容签名兜底；内容签名只在审计/审阅区域之后的财务范围内生效
+7. 财务条目按 Markdown 实际行号排序，不强制假设会计政策一定在合并附注之前
+8. 对命中节点统一加 `财务报告-` 前缀，并以该条目的 canonical alias 作为输出标题
 
 ## How to set line ranges
 1. 用真实标题所在行作为 `line_start`
@@ -125,6 +147,21 @@
 4. 不要让同层节点重叠
 5. 不要为了“保险”把大段无关内容并入区间
 6. 二级节点必须完全落在父节点区间内
+
+### 半年报财务标题
+
+财务标题允许带 `中期`、`未经审计`、`简要` 等修饰，例如：
+
+- `中期合并资产负债表`
+- `未经审计合并利润表`
+- `中期简要合并财务报表项目附注`
+- `审阅报告`
+
+财务节点在财务报告根章节内独立定位，再按 Markdown 实际行号排序，不假设会计政策一定位于附注之前。
+
+### 附注编号层级
+
+附注主项支持 `1、`、`(1)`、`1.` 三种编号。先按全文候选数量选择报告实际使用的主层级；当同时存在 `1、货币资金` 和 `(1) 货币资金分类` 时，只输出前者，后者属于主项内部内容。
 
 ## Quality checks
 生成后至少检查（只看索引 JSON，不读年报正文）：

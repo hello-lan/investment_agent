@@ -122,6 +122,8 @@ description: What this skill does
 
 Optionally add a `scripts/` directory with a Python entry point. The script receives kwargs as CLI flags (`--param-name value`) and a JSON payload on stdin.
 
+For large outputs or multi-entity jobs: write full payloads under `data/` and return `artifact: <path>` + a short summary; prefer batch inputs (roster file / stdin lines) over N per-symbol LLM round-trips. Collection-style questions should document「名单落盘 → 批跑 → 只回摘要」in SKILL.md.
+
 ### Git commit conventions
 
 提交信息使用中文，格式：`type: 简短描述`

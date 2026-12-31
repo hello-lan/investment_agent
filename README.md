@@ -259,6 +259,7 @@ depends_on: []
     "max_steps": 30,
     "slow_think_interval": 5,
     "token_budget": 100000,
+    "subtree_token_budget": null,
     "subagent_token_budget": 100000,
     "subagent": {
       "token_budget": 100000
@@ -296,7 +297,8 @@ depends_on: []
 | `max_steps` | 单次任务最大步数 |
 | `slow_think_interval` | 双循环下每隔多少步做一次慢思考 |
 | `token_budget` | 主 Agent token 上限 |
-| `subagent_token_budget` | 子 Agent 默认 token 上限；`engine.subagent.token_budget` 是同一额度的嵌套写法 |
+| `subtree_token_budget` | 主 Agent 与全部子 Agent 共享的总 token 上限；`null` 时继承 `token_budget` |
+| `subagent_token_budget` | 单个子 Agent 的本地 token 上限；其实际用量同时受 `subtree_token_budget` 限制 |
 | `loop_detection_threshold` | 连续相同工具调用达到该次数后中止 |
 | `skill_body_ttl` | Skill 正文内存缓存秒数，过期后下次读取再加载 |
 | `context_trim_token_threshold` | 运行中开始裁剪上下文的 token 水位 |

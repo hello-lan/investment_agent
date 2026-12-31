@@ -12,6 +12,8 @@ from typing import List, Dict
 
 import requests
 
+from title_utils import extract_report_year_from_title, is_summary_title
+
 # sources/ -> scripts/ -> skill/ -> skills/ -> extensions/ -> 项目根
 _PROJECT_ROOT = Path(__file__).resolve().parents[5]
 
@@ -32,6 +34,7 @@ class EastmoneySpider:
     source_name = "eastmoney"
 
     SEARCH_URL = "https://np-anotice-stock.eastmoney.com/api/security/ann"
+    DETAIL_URL = "https://np-cnotice-stock.eastmoney.com/api/content/ann"
     HEADERS = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -64,15 +67,8 @@ class EastmoneySpider:
         print(f"  [eastmoney] {message}")
 
     def _stock_market_code(self, code: str) -> str:
-        """获取东方财富格式的股票代码（带交易所前缀）"""
-        if code.startswith(("6", "5")):
-            return f"SH{code}"
-        elif code.startswith(("0", "3", "2")):
-            return f"SZ{code}"
-        elif code.startswith(("8", "4")):
-            return f"BJ{code}"
-        else:
-            return f"SZ{code}"
+        """The current announcement API filters by the bare six-digit code."""
+        return code.strip()
 
     def search_announcements(
         self,
@@ -95,6 +91,8 @@ class EastmoneySpider:
             "stock_list": stock_list,
             "begin_time": start_date.replace("-", ""),
             "end_time": end_date.replace("-", ""),
+            "ann_type": "A",
+            "client_source": "web",
             "f_node": "0",
             "s_node": "0",
         }
@@ -105,7 +103,7 @@ class EastmoneySpider:
             resp.raise_for_status()
             data = resp.json()
 
-            if data.get("code") != 0:
+            if data.get("success") != 1 and data.get("code") not in (0, None):
                 self._log(f"API返回异常 code={data.get('code')}: {data.get('message', '')}")
                 return []
 
@@ -115,18 +113,16 @@ class EastmoneySpider:
 
             announcements = []
             for item in items:
-                title = item.get("art_title", "")
+                title = item.get("title") or item.get("title_ch") or item.get("art_title", "")
                 adjunct_url = item.get("adjunct_url", "")
-
-                year_match = re.search(r"(20\d{2}|19\d{2})", title)
-                year = int(year_match.group(1)) if year_match else None
 
                 announcements.append({
                     "announcementTitle": title,
                     "adjunctUrl": adjunct_url,
-                    "report_year": year,
+                    "report_year": extract_report_year_from_title(title),
                     "announcementId": item.get("art_code", ""),
-                    "announcementTime": item.get("noticed_date", ""),
+                    "announcementTime": item.get("notice_date", "")
+                    or item.get("display_time", ""),
                 })
 
             if announcements:
@@ -135,6 +131,29 @@ class EastmoneySpider:
         except requests.RequestException as e:
             self._log(f"网络请求失败: {str(e)}")
             return []
+
+    def _get_attachment_url(self, article_code: str) -> str:
+        if not article_code:
+            return ""
+        try:
+            resp = self.session.get(
+                self.DETAIL_URL,
+                params={"art_code": article_code, "client_source": "web"},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if data.get("success") != 1:
+                return ""
+            detail = data.get("data") or {}
+            return str(
+                detail.get("attach_url_web")
+                or detail.get("attach_url")
+                or ""
+            )
+        except Exception as exc:
+            self._log(f"获取附件地址失败 {article_code}: {str(exc)[:80]}")
+            return ""
         except Exception as e:
             self._log(f"搜索失败 {stock_code}: {str(e)}")
             return []
@@ -235,12 +254,29 @@ class EastmoneySpider:
                 if a.get("report_year") and start_year <= a["report_year"] <= (end_year or 9999)
             ]
 
-        # 按标题关键词筛选
+        # 按标题关键词筛选；摘要硬过滤（仅摘要时该年视为未命中）
         keywords = self.CATEGORY_KEYWORDS.get(category, [category])
         all_announcements = [
             a for a in all_announcements
             if any(kw in a.get("announcementTitle", "") for kw in keywords)
+            and not is_summary_title(a.get("announcementTitle", ""))
+            and not (
+                category == "年报"
+                and any(
+                    marker in a.get("announcementTitle", "")
+                    for marker in ("半年度", "半年报", "中期报告", "季度报告", "季报")
+                )
+            )
         ]
+
+        # Prefer the full Chinese report over translated versions.
+        def _title_priority(item: Dict) -> int:
+            title = item.get("announcementTitle", "")
+            if "英文" in title or "English" in title:
+                return 1
+            return 0
+
+        all_announcements.sort(key=_title_priority)
 
         # 按年份去重
         seen_years = set()
@@ -257,11 +293,14 @@ class EastmoneySpider:
             title = item.get("announcementTitle", "").replace("/", "_").replace(" ", "_")
             year_info = f"_{item.get('report_year')}" if item.get("report_year") else ""
             save_name = f"{stock_code}_{title[:50]}{year_info}"
+            adjunct_url = item.get("adjunctUrl") or self._get_attachment_url(
+                str(item.get("announcementId") or "")
+            )
 
             success = self.download_pdf(
                 stock_code=stock_code,
                 save_name=save_name,
-                adjunct_url=item.get("adjunctUrl", ""),
+                adjunct_url=adjunct_url,
             )
             if success:
                 downloaded.append({
@@ -269,6 +308,13 @@ class EastmoneySpider:
                     "title": title,
                     "file_path": str(self.save_dir / stock_code / f"{save_name}.pdf"),
                     "year": item.get("report_year"),
+                    "report_type": (
+                        "semiannual"
+                        if category == "半年报"
+                        else "quarterly"
+                        if category == "季报"
+                        else "annual"
+                    ),
                     "source": self.source_name,
                 })
             time.sleep(self.DOWNLOAD_DELAY)

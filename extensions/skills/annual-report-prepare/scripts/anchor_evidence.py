@@ -32,7 +32,7 @@ MAX_REVIEW_CHARS = 12_000
 AMBIGUITY_GAP = 8.0
 MIN_CANDIDATE_SCORE = 45.0
 
-_TOP_HEADING = re.compile(r"^\s*第[一二三四五六七八九十百零〇\d]+节")
+_TOP_HEADING = re.compile(r"^\s*第[一二三四五六七八九十百零〇\d]+[章节]")
 _CN_SUBHEADING = re.compile(r"^\s*[一二三四五六七八九十百零〇]+、")
 _TOC_PAGE_NUMBER = re.compile(r"(?:\.{2,}|…{2,}|\s{2,})\s*\d+\s*$")
 _SENTENCE_END = re.compile(r"[。；;！？!?]$")
@@ -286,7 +286,9 @@ def _looks_like_directory_title(title: str, *, allow_subheading: bool = True) ->
             "重要事项",
             "股份变动",
             "财务报告",
+            "财务报表",
             "审计报告",
+            "审阅报告",
             "释义",
             "致股东",
         )
@@ -429,11 +431,12 @@ def _financial_region_start_page(doc) -> int:
         text = doc.load_page(page_index).get_text("text") or ""
         normalized = heading_key(text)
         if (
-            "审计报告" in normalized
+            ("审计报告" in normalized or "审阅报告" in normalized)
             and (
                 "审计意见" in normalized
                 or "关键审计事项" in normalized
                 or "注册会计师" in normalized
+                or "审阅报告" in normalized
             )
         ):
             return page_index
@@ -836,7 +839,10 @@ def collect_candidates(
             by_line[line_no] = candidate
 
     for node in evidence:
-        if node.source not in {"pdf_body", "pdf_signature"} or node.page < 0:
+        allow_page_fallback = node.source in {"pdf_body", "pdf_signature"} or (
+            node.source == "bookmark" and node.depth == 0
+        )
+        if not allow_page_fallback or node.page < 0:
             continue
         if any(
             candidate.page == node.page

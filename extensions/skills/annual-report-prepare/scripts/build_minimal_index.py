@@ -12,12 +12,14 @@ from index_common import (
     detect_toc,
     extract_chapter_children,
     infer_company,
+    infer_report_type,
     infer_ticker_and_year,
+    is_expandable_profile_or_mda,
     locate_financial_report_nodes,
     locate_node,
     locate_note_children,
+    period_metadata,
     report_file_value,
-    strip_heading_prefix,
 )
 
 
@@ -25,6 +27,8 @@ def build_index(report_path: Path) -> tuple[dict, dict]:
     lines = report_path.read_text(encoding="utf-8").splitlines()
     company = infer_company(lines)
     ticker, year = infer_ticker_and_year(report_path, lines)
+    report_type = infer_report_type(report_path, lines)
+    period = period_metadata(report_type, year)
     toc_start, toc_end, toc_entries = detect_toc(lines)
 
     top_level_specs, financial_entry = build_top_level_specs(toc_entries)
@@ -42,20 +46,42 @@ def build_index(report_path: Path) -> tuple[dict, dict]:
         if found is None:
             missing_top_level.append(spec.toc_title)
             continue
+        found.chapter_role = spec.role
         top_level_nodes.append(found)
 
     financial_nodes, missing_financial = locate_financial_report_nodes(
-        lines, toc_start, toc_end, financial_entry
+        lines, toc_start, toc_end, financial_entry, report_type
     )
+    financial_nodes.sort(key=lambda item: item.line_start)
+    notes_node = next(
+        (node for node in financial_nodes if node.chapter_id == "financial_report_notes"),
+        None,
+    )
+    policy_node = next(
+        (
+            node
+            for node in financial_nodes
+            if node.chapter_id == "financial_report_accounting_policy"
+        ),
+        None,
+    )
+    if notes_node and policy_node and policy_node.line_start > notes_node.line_start:
+        policy_node.contained_in = notes_node.chapter_id
     all_top_level = sorted(top_level_nodes + financial_nodes, key=lambda item: item.line_start)
-    assign_top_level_line_ends(all_top_level, len(lines))
+    assign_top_level_line_ends(
+        [node for node in all_top_level if not node.contained_in],
+        len(lines),
+    )
+    if notes_node and policy_node and policy_node.contained_in:
+        policy_node.line_end = notes_node.line_end
 
     for node in all_top_level:
-        core_title = strip_heading_prefix(node.title)
-        if "公司简介和主要财务指标" in core_title or "管理层讨论与分析" in core_title:
+        if is_expandable_profile_or_mda(node.title, node.chapter_role):
             node.children = extract_chapter_children(node, lines)
         if node.chapter_id == "financial_report_notes":
             node.children, node.line_end = locate_note_children(lines, node.line_start, node.line_end)
+    if notes_node and policy_node and policy_node.contained_in:
+        policy_node.line_end = min(policy_node.line_end, notes_node.line_end)
 
     chapters_json = [node.to_chapter().to_json() for node in all_top_level]
     output = {
@@ -63,7 +89,9 @@ def build_index(report_path: Path) -> tuple[dict, dict]:
         "company": company,
         "ticker": ticker,
         "year": year,
-        "index_version": 2,
+        "report_type": report_type,
+        **period,
+        "index_version": 3,
         "chapters": chapters_json,
     }
 
@@ -89,6 +117,11 @@ def validate_structure(index_data: dict) -> list[str]:
 
     last_end = 0
     seen_ids: set[str] = set()
+    chapter_by_id = {
+        chapter.get("chapter_id"): chapter
+        for chapter in chapters
+        if isinstance(chapter, dict) and chapter.get("chapter_id")
+    }
     for chapter in chapters:
         if not isinstance(chapter, dict):
             errors.append(f"chapter is not an object: {chapter!r}")
@@ -107,9 +140,23 @@ def validate_structure(index_data: dict) -> list[str]:
             continue
         if line_start > line_end:
             errors.append(f"{chapter_id}: line_start > line_end")
-        if line_start <= last_end:
+        contained_in = chapter.get("contained_in")
+        if contained_in:
+            parent = chapter_by_id.get(str(contained_in))
+            if (
+                contained_in != "financial_report_notes"
+                or parent is None
+                or not isinstance(parent.get("line_start"), int)
+                or not isinstance(parent.get("line_end"), int)
+                or not (
+                    parent["line_start"] <= line_start <= line_end <= parent["line_end"]
+                )
+            ):
+                errors.append(f"{chapter_id}: invalid contained_in {contained_in!r}")
+        if not contained_in and line_start <= last_end:
             errors.append(f"{chapter_id}: overlaps previous top-level chapter")
-        last_end = line_end
+        if not contained_in:
+            last_end = line_end
 
         children = chapter.get("children") or []
         if not isinstance(children, list):
@@ -148,7 +195,10 @@ def validate_structure(index_data: dict) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Generate a hierarchical annual report chapter index without reading the full report into model context."
+        description=(
+            "Generate a hierarchical report chapter index without reading the full "
+            "report into model context."
+        )
     )
     parser.add_argument("report_path", type=Path)
     parser.add_argument("--output", type=Path)

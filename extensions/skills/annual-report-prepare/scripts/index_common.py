@@ -11,10 +11,23 @@ from typing import Iterable
 FINANCIAL_REPORT_SPECS = [
     {
         "chapter_id": "financial_report_audit_report",
-        "aliases": ["审计报告"],
+        "aliases": ["审计报告", "审计报告正文", "独立审计报告"],
         "content_signatures": [
             ["审计意见", "关键审计事项"],
             ["审计报告", "注册会计师"],
+        ],
+    },
+    {
+        "chapter_id": "financial_report_review_report",
+        "aliases": [
+            "审阅报告",
+            "中期审阅报告",
+            "独立审阅报告",
+            "审阅报告正文",
+        ],
+        "content_signatures": [
+            ["审阅报告", "注册会计师"],
+            ["审阅报告", "有限保证"],
         ],
     },
     {
@@ -23,6 +36,10 @@ FINANCIAL_REPORT_SPECS = [
             "合并资产负债表",
             "合并及公司资产负债表",
             "合并及母公司资产负债表",
+            "中期合并资产负债表",
+            "中期合并及公司资产负债表",
+            "未经审计合并资产负债表",
+            "未经审计合并及公司资产负债表",
         ],
         "content_signatures": [
             ["资产总计", "负债和股东权益总计"],
@@ -35,6 +52,10 @@ FINANCIAL_REPORT_SPECS = [
             "合并利润表",
             "合并及公司利润表",
             "合并及母公司利润表",
+            "中期合并利润表",
+            "中期合并及公司利润表",
+            "未经审计合并利润表",
+            "未经审计合并及公司利润表",
         ],
         "content_signatures": [
             ["营业总收入", "营业利润", "利润总额", "净利润"],
@@ -47,14 +68,13 @@ FINANCIAL_REPORT_SPECS = [
             "合并现金流量表",
             "合并及公司现金流量表",
             "合并及母公司现金流量表",
+            "中期合并现金流量表",
+            "中期合并及公司现金流量表",
+            "未经审计合并现金流量表",
+            "未经审计合并及公司现金流量表",
         ],
         "content_signatures": [
-            [
-                "经营活动",
-                "投资活动",
-                "筹资活动",
-                "现金及现金等价物净增加",
-            ],
+            ["经营活动", "投资活动", "筹资活动", "现金及现金等价物净增加"],
         ],
     },
     {
@@ -69,10 +89,10 @@ FINANCIAL_REPORT_SPECS = [
             "公司重要会计政策、会计估计",
             "公司重要会计政策及会计估计",
             "重要会计政策、会计估计",
+            "财务报表编制基础及重要会计政策",
+            "财务报表的编制基础及重要会计政策",
         ],
-        "content_signatures": [
-            ["会计政策", "会计估计"],
-        ],
+        "content_signatures": [["会计政策", "会计估计"]],
     },
     {
         "chapter_id": "financial_report_notes",
@@ -85,48 +105,78 @@ FINANCIAL_REPORT_SPECS = [
             "合并财务报表附注中的项目注释",
             "合并报表附注",
             "财务报表主要项目注释",
+            "财务报表附注",
+            "中期简要财务报表附注",
+            "中期财务报表附注",
+            "中期简要合并财务报表附注",
+            "中期简要合并财务报表项目附注",
+            "中期简要合并财务报表项目注释",
         ],
         "content_signatures": [
-            [
-                "合并财务报表项目附注",
-                "货币资金",
-                "交易性金融资产",
-            ],
-            [
-                "合并财务报表项目注释",
-                "货币资金",
-                "交易性金融资产",
-            ],
+            ["合并财务报表项目附注", "货币资金", "交易性金融资产"],
+            ["合并财务报表项目注释", "货币资金", "交易性金融资产"],
         ],
     },
 ]
+
+ANNUAL_FINANCIAL_IDS = {
+    "financial_report_audit_report",
+    "financial_report_consolidated_balance_sheet",
+    "financial_report_consolidated_income_statement",
+    "financial_report_consolidated_cash_flow_statement",
+    "financial_report_accounting_policy",
+    "financial_report_notes",
+}
+SEMIANNUAL_FINANCIAL_IDS = {
+    "financial_report_review_report",
+    "financial_report_consolidated_balance_sheet",
+    "financial_report_consolidated_income_statement",
+    "financial_report_consolidated_cash_flow_statement",
+    "financial_report_accounting_policy",
+    "financial_report_notes",
+}
+
+
+def financial_report_specs(report_type: str | None) -> list[dict]:
+    if report_type == "annual":
+        allowed = ANNUAL_FINANCIAL_IDS
+    elif report_type in {"semiannual", "quarterly"}:
+        allowed = SEMIANNUAL_FINANCIAL_IDS
+    else:
+        allowed = ANNUAL_FINANCIAL_IDS | SEMIANNUAL_FINANCIAL_IDS
+    return [spec for spec in FINANCIAL_REPORT_SPECS if spec["chapter_id"] in allowed]
 
 PUNCT_TRANSLATION = str.maketrans(
     "",
     "",
     " \t\r\n　-—_()（）[]【】{}《》<>:：;；,.，。!?！？'\"“”‘’|/\\·•",
 )
-TOP_LEVEL_TOC_PATTERN = re.compile(r"^(第[一二三四五六七八九十]+节)\s*(.+?)\s*(?:[.．·… ]+\d+)?$")
-FLEX_HEADING_PATTERN = re.compile(r"^(第[一二三四五六七八九十]+节|[一二三四五六七八九十百]+、|\d+、)")
+TOP_LEVEL_TOC_PATTERN = re.compile(
+    r"^(?:\d+\s+)?(第[一二三四五六七八九十]+[章节])\s*(.+?)\s*(?:[.．·… ]+\d+)?$"
+)
+FLEX_HEADING_PATTERN = re.compile(
+    r"^(第[一二三四五六七八九十]+[章节]|[一二三四五六七八九十百]+、|\d+、|\d+\.\d+\s+)"
+)
 PAGE_HEADER_PATTERN = re.compile(r"^##\s*Page\s+(\d+)\s*$", re.IGNORECASE)
-NOTE_ITEM_PATTERN = re.compile(r"^(\d+)、\s*(.+)$")
+NOTE_ITEM_PATTERN = re.compile(r"^(\d+)(?:、|[.．])\s*(.+)$")
 PAREN_ARABIC_NOTE_ITEM_PATTERN = re.compile(r"^[（(](\d+)[）)]\s*(.+)$")
 PAREN_NOTE_ITEM_PATTERN = re.compile(r"^[（(]([一二三四五六七八九十百零〇]+)[）)]\s*(.+)$")
 CN_CHILD_HEADING_PATTERN = re.compile(r"^([一二三四五六七八九十百]+、)\s*(.+)$")
-SECTION_PREFIX_PATTERN = re.compile(r"^(第[一二三四五六七八九十]+节)\s*(.*)$")
+SECTION_PREFIX_PATTERN = re.compile(r"^(第[一二三四五六七八九十]+[章节])\s*(.*)$")
 FINANCIAL_STATEMENT_HEADING_PATTERN = re.compile(
-    r"^(?:(?:20\d{2}\s*年度|[一二三四五六七八九十百]+)[\s、.]*)?"
+    r"^(?:(?:20\d{2}\s*(?:年度|半年度|中期)|[一二三四五六七八九十百]+)[\s、.]*)?"
+    r"(?:(?:中期|未经审计)\s*)?"
     r"(?:(?:合并|公司|母公司)(?:及(?:公司|母公司))?|合并财务报表)?"
     r"(?:资产负债表|利润表|现金流量表|股东权益变动表)"
     r"(?:\s*[（(]续[）)])?$"
 )
 FINANCIAL_NOTE_ROOT_PATTERN = re.compile(
-    r"^(?:(?:20\d{2}\s*年度|[一二三四五六七八九十百]+)[\s、.]*)?"
-    r"(?:合并)?财务报表"
+    r"^(?:(?:20\d{2}\s*(?:年度|半年度|中期)|[一二三四五六七八九十百]+)[\s、.]*)?"
+    r"(?:(?:中期)?(?:简要)?(?:合并)?财务报表)"
     r"(?:项目附注|项目注释|主要项目附注|主要项目注释)$"
 )
 ACCOUNTING_POLICY_HEADING_PATTERN = re.compile(
-    r"^(?:[一二三四五六七八九十百]+[\s、.]*)?"
+    r"^(?:(?:[一二三四五六七八九十百]+|\d+(?:\.\d+)?)[\s、.]*)?"
     r"(?:主要|重要)?会计政策(?:和|及|、)?会计估计"
     r"(?:\s*[（(]续[）)])?$"
 )
@@ -160,6 +210,8 @@ class ChapterNode:
     line_start: int
     line_end: int
     children: list["ChapterNode"] = field(default_factory=list)
+    chapter_role: str | None = None
+    contained_in: str | None = None
 
     def to_json(self) -> dict:
         payload = {
@@ -170,6 +222,10 @@ class ChapterNode:
         }
         if self.children:
             payload["children"] = [child.to_json() for child in self.children]
+        if self.chapter_role:
+            payload["chapter_role"] = self.chapter_role
+        if self.contained_in:
+            payload["contained_in"] = self.contained_in
         return payload
 
 
@@ -182,6 +238,8 @@ class LocatedNode:
     located_in_pass: str
     line_end: int = 0
     children: list[ChapterNode] = field(default_factory=list)
+    chapter_role: str | None = None
+    contained_in: str | None = None
 
     def to_chapter(self) -> ChapterNode:
         return ChapterNode(
@@ -190,6 +248,8 @@ class LocatedNode:
             line_start=self.line_start,
             line_end=self.line_end,
             children=self.children,
+            chapter_role=self.chapter_role,
+            contained_in=self.contained_in,
         )
 
 
@@ -201,10 +261,86 @@ class TopLevelSpec:
     toc_name: str
     toc_prefix: str
     order: int
+    role: str = "other"
 
 
 def normalize(text: str) -> str:
     return text.translate(PUNCT_TRANSLATION)
+
+
+def classify_report_type(text: str) -> str | None:
+    value = normalize(text)
+    if not value:
+        return None
+    if any(token in value for token in ("半年度报告", "半年报", "中期报告", "中报")):
+        return "semiannual"
+    if any(token in value for token in ("第一季度报告", "第三季度报告", "季度报告", "季报")):
+        return "quarterly"
+    if "年度报告" in value or "年报" in value:
+        return "annual"
+    return None
+
+
+def infer_report_type(report_path: Path, lines: list[str]) -> str:
+    report_type = classify_report_type(report_path.stem)
+    if report_type:
+        return report_type
+    header = "\n".join(line for _, line in non_empty_lines(lines, 0, 120))
+    return classify_report_type(header) or "annual"
+
+
+def period_metadata(report_type: str, year: int | None) -> dict:
+    if year is None:
+        return {
+            "period_start": None,
+            "period_end": None,
+            "period_label": None,
+        }
+    if report_type == "semiannual":
+        return {
+            "period_start": f"{year}-01-01",
+            "period_end": f"{year}-06-30",
+            "period_label": f"{year}年半年度",
+        }
+    if report_type == "annual":
+        return {
+            "period_start": f"{year}-01-01",
+            "period_end": f"{year}-12-31",
+            "period_label": f"{year}年年度",
+        }
+    return {
+        "period_start": None,
+        "period_end": None,
+        "period_label": f"{year}年季度",
+    }
+
+
+def chapter_role_for_title(title: str) -> str:
+    core = strip_heading_prefix(title)
+    if "管理层讨论与分析" in core or "经营情况讨论及分析" in core:
+        return "mda"
+    if (
+        "公司简介" in core
+        or "公司基本情况" in core
+        or "主要财务指标" in core
+        or "会计数据和财务指标" in core
+        or core in {"关于我们", "重要提示及释义"}
+    ):
+        return "profile"
+    if "公司治理" in core or "公司管治" in core or "环境、社会与治理" in core:
+        return "governance"
+    if "重要事项" in core or "重大事项" in core:
+        return "important_matters"
+    if "股份变动" in core or "股东情况" in core or "股东信息" in core:
+        return "share_capital"
+    if "债券" in core:
+        return "bonds"
+    return "other"
+
+
+def is_financial_root_title(title: str) -> bool:
+    core = strip_heading_prefix(title).strip()
+    return core in {"财务报告", "财务会计报告", "财务报表"}
 
 
 def non_empty_lines(lines: list[str], start: int, stop: int) -> Iterable[tuple[int, str]]:
@@ -236,7 +372,7 @@ def chinese_numeral_to_int(text: str) -> int | None:
 
 
 def chapter_order_from_prefix(prefix: str) -> int:
-    match = re.match(r"^第([一二三四五六七八九十]+)节$", prefix)
+    match = re.match(r"^第([一二三四五六七八九十]+)[章节]$", prefix)
     if not match:
         return 0
     return chinese_numeral_to_int(match.group(1)) or 0
@@ -315,9 +451,7 @@ def detect_toc(lines: list[str], chunk_size: int = 200, max_chunks: int = 10) ->
             )
             toc_end = idx
 
-        if entries and any(
-            "财务报告" in entry["title"] or "财务会计报告" in entry["title"] for entry in entries
-        ):
+        if entries and any(is_financial_root_title(entry["title"]) for entry in entries):
             break
 
         if len(entries) >= 6 and toc_end and chunk_end - toc_end >= 20:
@@ -349,6 +483,8 @@ def line_looks_like_heading(line: str) -> bool:
             "合并财务报表附注",
             "合并报表附注",
             "财务报表主要项目注释",
+            "财务报表附注",
+            "中期简要财务报表附注",
         )
     ):
         return True
@@ -360,7 +496,7 @@ def line_looks_like_heading(line: str) -> bool:
     ):
         return True
     return bool(FLEX_HEADING_PATTERN.match(stripped)) or stripped.startswith(
-        ("审计报告正文", "合并资产负债表", "合并利润表", "合并现金流量表")
+        ("审计报告正文", "审阅报告", "合并资产负债表", "合并利润表", "合并现金流量表")
     )
 
 
@@ -396,9 +532,9 @@ def find_candidates(
 
 def strip_heading_prefix(text: str) -> str:
     stripped = text.strip()
-    stripped = re.sub(r"^第[一二三四五六七八九十]+节\s*", "", stripped)
+    stripped = re.sub(r"^第[一二三四五六七八九十]+[章节]\s*", "", stripped)
     stripped = re.sub(r"^[一二三四五六七八九十百]+、\s*", "", stripped)
-    stripped = re.sub(r"^\d+、\s*", "", stripped)
+    stripped = re.sub(r"^\d+(?:\.\d+)*[、.．]\s*", "", stripped)
     return stripped.strip()
 
 
@@ -414,7 +550,12 @@ def line_looks_like_peer_heading(line: str) -> bool:
         return False
     if stripped.startswith(("母公司财务报表主要项目注释", "母公司财务报表附注", "母公司报表附注")):
         return True
-    return bool(re.match(r"^(第[一二三四五六七八九十]+节|[一二三四五六七八九十百]+、)", stripped))
+    return bool(
+        re.match(
+            r"^第[一二三四五六七八九十]+[章节]",
+            stripped,
+        )
+    )
 
 
 def clean_note_item_name(text: str) -> str:
@@ -441,7 +582,11 @@ def parse_note_item_heading(line: str) -> tuple[str, str, str] | None:
     if match:
         item_no = match.group(1)
         raw_title = match.group(2)
-        display_prefix = f"{item_no}、"
+        display_prefix = (
+            f"{item_no}. "
+            if re.match(r"^\d+[.．]", stripped)
+            else f"{item_no}、"
+        )
     else:
         paren_arabic = PAREN_ARABIC_NOTE_ITEM_PATTERN.match(stripped)
         if paren_arabic:
@@ -469,6 +614,19 @@ def parse_note_item_heading(line: str) -> tuple[str, str, str] | None:
         return None
     display_title = f"{display_prefix}{normalized_title}"
     return item_no, normalized_title, display_title
+
+
+def note_heading_style(line: str) -> str | None:
+    stripped = line.strip()
+    if re.match(r"^\d+、", stripped):
+        return "numbered"
+    if re.match(r"^\d+[.．]\s*", stripped):
+        return "decimal"
+    if PAREN_ARABIC_NOTE_ITEM_PATTERN.match(stripped):
+        return "paren_arabic"
+    if PAREN_NOTE_ITEM_PATTERN.match(stripped):
+        return "paren_chinese"
+    return None
 
 
 def score_candidate(
@@ -585,10 +743,27 @@ def locate_node(
 
 
 def infer_company(lines: list[str]) -> str:
-    for _, line in non_empty_lines(lines, 0, 40):
-        if "股份有限公司" in line:
-            return line.replace("全文", "").strip()
+    for _, line in non_empty_lines(lines, 0, 120):
+        if "股份有限公司" not in line:
+            continue
+        match = re.search(r"[\u4e00-\u9fffA-Za-z0-9（）()·]{2,80}股份有限公司", line)
+        if match:
+            return match.group(0).strip()
+        return line.replace("全文", "").strip()
     return ""
+
+
+def extract_report_year_from_text(text: str) -> int | None:
+    """Parse a report year without eating ticker digits (e.g. 002027 → 2027)."""
+    if not text:
+        return None
+    with_suffix = re.search(r"(?<!\d)((?:19|20)\d{2})\s*年", text)
+    if with_suffix:
+        return int(with_suffix.group(1))
+    standalone = re.search(r"(?<!\d)((?:19|20)\d{2})(?!\d)", text)
+    if standalone:
+        return int(standalone.group(1))
+    return None
 
 
 def infer_ticker_and_year(report_path: Path, lines: list[str]) -> tuple[str, int | None]:
@@ -596,12 +771,15 @@ def infer_ticker_and_year(report_path: Path, lines: list[str]) -> tuple[str, int
     ticker_match = re.search(r"(\d{6})", stem)
     ticker = ticker_match.group(1) if ticker_match else ""
 
-    year_match = re.findall(r"(20\d{2})", stem)
-    if year_match:
-        return ticker, int(year_match[-1])
+    year = extract_report_year_from_text(stem)
+    if year is not None:
+        return ticker, year
 
-    for _, line in non_empty_lines(lines, 0, 20):
-        inline_year = re.search(r"(20\d{2})\s*年年度报告", line)
+    for _, line in non_empty_lines(lines, 0, 120):
+        inline_year = re.search(
+            r"((?:19|20)\d{2})\s*年(?:年度|半年度|中期|第[一三]季度)?(?:报告|报)",
+            line,
+        )
         if inline_year:
             return ticker, int(inline_year.group(1))
 
@@ -636,7 +814,7 @@ def build_top_level_specs(toc_entries: list[dict]) -> tuple[list[TopLevelSpec], 
     specs: list[TopLevelSpec] = []
     financial_entry: dict | None = None
     for entry in toc_entries:
-        if "财务报告" in entry["title"] or "财务会计报告" in entry["title"]:
+        if is_financial_root_title(entry["title"]):
             financial_entry = entry
             continue
         order = entry.get("order") or len(specs) + 1
@@ -648,6 +826,7 @@ def build_top_level_specs(toc_entries: list[dict]) -> tuple[list[TopLevelSpec], 
                 toc_name=entry["name"],
                 toc_prefix=entry["prefix"],
                 order=order,
+                role=chapter_role_for_title(entry["title"]),
             )
         )
     return specs, financial_entry
@@ -673,6 +852,8 @@ def parse_cn_child_heading(lines: list[str], start_index: int, end_line: int) ->
 
     match = CN_CHILD_HEADING_PATTERN.match(first)
     if match:
+        return start_index + 1, first, 1
+    if re.match(r"^\d+\.\d+\s+\S+", first):
         return start_index + 1, first, 1
 
     if not re.match(r"^[一二三四五六七八九十百]+、", first):
@@ -736,10 +917,20 @@ def extract_chapter_children(parent: LocatedNode, lines: list[str]) -> list[Chap
 def locate_note_children(
     lines: list[str], notes_start: int, search_end: int
 ) -> tuple[list[ChapterNode], int]:
-    children: list[ChapterNode] = []
     stop_line = search_end
     seen_titles: set[str] = set()
     used_ids: set[str] = set()
+    candidate_rows: list[tuple[int, str, str, str, str]] = []
+    first_notes_line = lines[notes_start - 1].strip() if notes_start <= len(lines) else ""
+    notes_peer_match = re.match(
+        r"^([一二三四五六七八九十百]+)(?:、|\s)",
+        first_notes_line,
+    )
+    notes_peer_level = (
+        chinese_numeral_to_int(notes_peer_match.group(1))
+        if notes_peer_match
+        else None
+    )
 
     for index in range(notes_start + 1, min(len(lines), search_end) + 1):
         stripped = lines[index - 1].strip()
@@ -748,10 +939,40 @@ def locate_note_children(
         if line_looks_like_peer_heading(stripped):
             stop_line = index - 1
             break
+        if notes_peer_level is not None:
+            peer_match = re.match(
+                r"^([一二三四五六七八九十百]+)(?:、|\s)",
+                stripped,
+            )
+            if peer_match:
+                peer_level = chinese_numeral_to_int(peer_match.group(1))
+                if peer_level is not None and peer_level > notes_peer_level:
+                    stop_line = index - 1
+                    break
         parsed = parse_note_item_heading(stripped)
         if not parsed:
             continue
+        style = note_heading_style(stripped)
+        if style is None:
+            continue
         item_no, normalized_title, display_title = parsed
+        candidate_rows.append((index, item_no, normalized_title, display_title, style))
+
+    style_counts: dict[str, int] = {}
+    for row in candidate_rows:
+        style_counts[row[4]] = style_counts.get(row[4], 0) + 1
+    preferred_style = ""
+    for style in ("numbered", "decimal", "paren_arabic", "paren_chinese"):
+        if style_counts.get(style, 0) >= 2:
+            preferred_style = style
+            break
+    if not preferred_style and candidate_rows:
+        preferred_style = candidate_rows[0][4]
+
+    children: list[ChapterNode] = []
+    for index, item_no, normalized_title, display_title, style in candidate_rows:
+        if style != preferred_style:
+            continue
         if children and children[-1].line_start == index:
             continue
         title_key = normalize(normalized_title)
@@ -780,7 +1001,11 @@ def locate_note_children(
 
 
 def locate_financial_report_nodes(
-    lines: list[str], toc_start: int, toc_end: int, finance_entry: dict | None
+    lines: list[str],
+    toc_start: int,
+    toc_end: int,
+    finance_entry: dict | None,
+    report_type: str | None = None,
 ) -> tuple[list[LocatedNode], list[str]]:
     if finance_entry is None:
         return [], ["financial_report"]
@@ -798,20 +1023,40 @@ def locate_financial_report_nodes(
 
     located: list[LocatedNode] = []
     missing: list[str] = []
-    for spec in FINANCIAL_REPORT_SPECS:
+    for spec in financial_report_specs(report_type):
+        aliases = list(spec["aliases"])
+        if spec["chapter_id"] == "financial_report_notes":
+            preferred = [
+                alias
+                for alias in aliases
+                if "项目附注" in alias or "项目注释" in alias
+            ]
+            if preferred:
+                aliases = preferred
         found = locate_node(
             lines,
             chapter_id=spec["chapter_id"],
-            aliases=spec["aliases"],
+            aliases=aliases,
             toc_start=toc_start,
             toc_end=toc_end,
             search_start=finance_root.line_start,
             search_end=len(lines),
         )
+        if found is None and aliases != list(spec["aliases"]):
+            found = locate_node(
+                lines,
+                chapter_id=spec["chapter_id"],
+                aliases=spec["aliases"],
+                toc_start=toc_start,
+                toc_end=toc_end,
+                search_start=finance_root.line_start,
+                search_end=len(lines),
+            )
         if found is None:
             missing.append(spec["chapter_id"])
             continue
-        found.title = f"财务报告-{strip_heading_prefix(found.title)}"
+        # Evidence titles locate the node; output uses the canonical alias.
+        found.title = f"财务报告-{spec['aliases'][0]}"
         located.append(found)
 
     return located, missing
@@ -847,7 +1092,7 @@ def clean_bookmark_title(title: str) -> str:
 
 
 def split_section_title(title: str) -> tuple[str, str]:
-    """Return (第X节 prefix or '', name)."""
+    """Return (第X节/第X章 prefix or '', name)."""
     match = SECTION_PREFIX_PATTERN.match(title.strip())
     if not match:
         return "", title.strip()
@@ -866,9 +1111,10 @@ def match_financial_spec(title: str) -> dict | None:
     return None
 
 
-def is_expandable_profile_or_mda(title: str) -> bool:
-    core = strip_heading_prefix(title)
-    return "公司简介和主要财务指标" in core or "管理层讨论与分析" in core
+def is_expandable_profile_or_mda(title: str, chapter_role: str | None = None) -> bool:
+    if chapter_role in {"profile", "mda"}:
+        return True
+    return chapter_role_for_title(title) in {"profile", "mda"}
 
 
 def semantic_key_for_chapter(chapter: dict) -> str:
@@ -908,17 +1154,33 @@ def fix_top_level_ranges(chapters: list[dict], total_lines: int | None = None) -
     """Sort by line_start and make ranges contiguous / non-overlapping."""
     cleaned = [ch for ch in chapters if isinstance(ch, dict)]
     cleaned.sort(key=lambda item: int(item.get("line_start") or 0))
-    for index, chapter in enumerate(cleaned):
+    boundary_chapters = [chapter for chapter in cleaned if not chapter.get("contained_in")]
+    by_id = {str(chapter.get("chapter_id")): chapter for chapter in cleaned}
+    for index, chapter in enumerate(boundary_chapters):
         chapter.pop("priority", None)
         chapter.pop("reason", None)
         line_start = int(chapter.get("line_start") or 0)
-        if index < len(cleaned) - 1:
-            next_start = int(cleaned[index + 1].get("line_start") or line_start)
+        if index < len(boundary_chapters) - 1:
+            next_start = int(boundary_chapters[index + 1].get("line_start") or line_start)
             chapter["line_end"] = max(line_start, next_start - 1)
         elif total_lines is not None:
             chapter["line_end"] = max(line_start, total_lines)
         else:
             chapter["line_end"] = max(line_start, int(chapter.get("line_end") or line_start))
+
+    for chapter in cleaned:
+        contained_in = chapter.get("contained_in")
+        if contained_in:
+            parent = by_id.get(str(contained_in))
+            if parent is not None:
+                line_start = int(chapter.get("line_start") or 0)
+                chapter["line_end"] = max(
+                    line_start,
+                    min(
+                        int(chapter.get("line_end") or line_start),
+                        int(parent.get("line_end") or line_start),
+                    ),
+                )
 
         children = chapter.get("children") or []
         if not isinstance(children, list):

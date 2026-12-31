@@ -44,14 +44,17 @@ description: A股上市公司行情与财务数据查询工具。提供股票基
 ## 输入参数
 
 - **action** (必需)：操作类型，可选值见上表
-- **symbol** (必需)：股票代码，如 `600519`（茅台）、`000001`（平安银行）；指数行情代码：`000001`（上证指数）、`399001`（深证成指）、`399006`（创业板指）；成分股常用：`000300`（沪深300）、`000905`（中证500）、`000852`（中证1000）、`000016`（上证50）、`000688`（科创50）
+- **symbol** 与 **symbols_file** 二选一：
+  - **symbol**：单个股票/指数代码，如 `600519`；指数行情：`000001`（上证）、`399001`（深成指）；成分股常用：`000300`（沪深300）、`000905`（中证500）等
+  - **symbols_file**：批处理名单文件（或 `-` 表示 stdin）。支持每行一码、CSV（`code`/`symbol`/`代码` 列）、JSON 数组 / `{symbols:[...]}` / `{rows:[{code:...}]}`（含 `get_index_constituents --format json` 的卸载文件）
+- **output** (可选)：批处理结果 JSON 落盘路径（须在 `data/` 下）；提供后 stdout 只输出 `artifact: <path>` + 计数摘要，避免大结果灌进对话
 - **period** (可选)：行情周期，默认 `daily`，可选值：`daily` / `weekly` / `monthly`（仅 `get_stock_price`）
 - **count** (可选)：返回数据条数，默认 30，上限 120（仅行情/指数类 action）
 - **peer_count** (可选)：同业对比公司数量，默认 5，上限 10（仅 `list_peers` / `compare_peers`）
 - **years** (可选)：年报年数，默认 5，上限 10（仅 `get_financial_statements`）
 - **statement** (可选)：报表范围，`all` / `balance` / `income` / `cashflow`，可逗号组合（仅 `get_financial_statements` / `list_financial_fields`）
 - **fields** (可选)：字段过滤，逗号分隔字段键（仅 `get_financial_statements`）；不传返回该报表现有全部字段
-- **format** (可选)：`table` / `json`，默认 `table`（`get_stock_price` / `get_market_index` / `get_index_constituents` / `get_dividend_history`）
+- **format** (可选)：`table` / `json`，默认 `table`（`get_stock_price` / `get_market_index` / `get_index_constituents` / `get_dividend_history`）；批处理时自动切到 `json`
 
 ## CLI 调用模板
 
@@ -117,6 +120,16 @@ python3 scripts/run.py --action get_index_constituents --symbol 000300
 python3 scripts/run.py --action get_index_constituents --symbol 000300 --format json
 ```
 
+```bash
+# 批处理：名单文件 × 同一 action（结果落盘，stdout 仅摘要）
+python3 scripts/run.py --action get_dividend_history --symbols-file data/tmp/hs300_codes.txt --format json --output data/tmp/hs300_dividends.json
+```
+
+```bash
+# 批处理：直接消费成分股 JSON（含 rows[].code）
+python3 scripts/run.py --action get_financial_statements --symbols-file data/.offload/.../tr_001.md --years 3 --statement income --fields parent_netprofit --output data/tmp/hs300_income.json
+```
+
 ## 执行流程
 
 1. 从用户输入识别 action 和 symbol
@@ -177,7 +190,9 @@ python3 scripts/run.py --action get_index_constituents --symbol 000300 --format 
 - `get_stock_price` / `get_market_index` 的 `--format json` 将中文列映射为 `date/open/high/low/close/volume/amount`；画 K 线时 `ohlc` 顺序必须是 `[open, close, low, high]`
 - `get_index_constituents` 的 `--symbol` 是**指数代码**（如 `000300`），不是个股；与 `get_market_index` 的指数行情代码可重叠，但用途不同
 - `get_index_constituents` 优先中证网带权接口（`csindex_weight`），失败回退中证名单 / 新浪；JSON 字段为 `code/name/weight/include_date`，权重单位为 %，缺失时为 `null`
-- 宽基指数成分可达数百只，下游加工或筛选时优先用 `--format json`，避免整表贴进对话
+- 宽基指数成分可达数百只：优先 `--format json`；若结果已被引擎卸载为 path，用 `--symbols-file <该 path>` + `--output data/tmp/...json` 批取数，不要整表贴进对话，也不要为算 TopN 而逐只股票在主循环里试探
+- 集合型问题推荐编排：`get_index_constituents --format json`（或卸载 path）→ `run.py --action <指标> --symbols-file ... --output data/tmp/...` → 只读摘要/再本地排序；临时批处理脚本可写在 `data/tmp/*.py` 并用 `run_python_script` 执行（勿写 `extensions/`）
+- 大批量（如 300 只）请加大 `timeout_seconds`（工具上限 600 秒），或按名单切片多次批跑后合并
 - 财务数据按报告期返回，通常包含最近多个季度的数据
 - 估值指标基于最新交易日数据计算，非实时更新
 - `get_share_repurchase` 底层为全市场回购接口，首次拉取较慢，脚本会本地缓存约 24 小时
