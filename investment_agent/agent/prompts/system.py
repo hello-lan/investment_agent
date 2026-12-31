@@ -9,7 +9,7 @@ DEFAULT_SYSTEM_PROMPT = """你是一位专业的A股投研分析师。
 
 ## 任务分解策略
 面对复杂分析任务时，先评估是否可以分解为独立子任务：
-- 互不依赖的子任务可通过已挂载的 Subagent 工具委派执行
+- 互不依赖的子任务应优先委派给已挂载的 Subagent 工具执行，不要自己串行做完
 - 工具调用密集的子任务在隔离上下文中执行可保持分析主线清晰
 - 判断标准：子任务能否被清晰描述为一句话指令？是否需要多步工具调用？是否与其他子任务独立？
 - 子Agent完成后返回结果由你汇总整合，形成最终分析结论"""
@@ -29,7 +29,10 @@ ROUTING_STRATEGY = (
     "  - 结果体量大时让子 Agent 落盘：给 `output_path`，或直接依赖缺省 artifact；"
     "子 Agent 返回里会带 `artifact: <路径>`，需要细节再用 `read_file` 按需回读，"
     "不要把整篇内容重新要一遍。\n"
-    "  - skill 中互不依赖的自包含分块（例如四个块文件）可分别委派，但收口、评级和最终判断留在主 Agent。\n"
+    "  - skill 中互不依赖的自包含分块（例如四个块文件）**默认必须**分别委派：不要在自己的上下文里读分块规则文件，"
+    "也不要按块通读正文。只有无可用委派工具、并行额度已满、或用户明确要求不走委派时才自己做。\n"
+    "  - 分块 task 只写输入路径 + 分块文件 + 交付格式，让子 Agent 按挂载 skill 执行；"
+    "收口、评级和最终判断留在主 Agent。\n"
     "当前可用委派入口：{tool_names}。\n"
     "父 Agent 保留全局判断；简单场景直接用 Tools，无需委派。"
 )
@@ -57,7 +60,7 @@ _MOUNTED_SECTION = """
 
 _MOUNTED_ENTRY = "- **{name}**: "
 
-SKILL_EXCERPT_LIMIT = 4500
+SKILL_EXCERPT_LIMIT = 12000
 
 _SKILL_EXCERPT_RULES = (
     "执行约定：在项目根执行；优先 `run_python_script`，"
@@ -74,12 +77,21 @@ def project_path_section(root_dir: str) -> str:
     return f"\n\n{PROJECT_PATH_MARKER}\n\nROOT_DIR = {root_dir}\n"
 
 
-def defined_subagent_preamble(root_dir: str) -> str:
-    """用户定义子 Agent 的项目路径与叶子执行者约束。"""
+def defined_subagent_preamble(root_dir: str, can_delegate: bool = False) -> str:
+    """用户定义子 Agent 的项目路径与执行姿态。"""
+    if can_delegate:
+        posture = (
+            "你可以委派：把互不依赖、自包含的子任务交给 system 中列出的元 Subagent；"
+            "只使用 system 明确列出的委派工具。\n"
+            "同一件事不要重复派；派出的 task 仍须自包含（输入路径、要读的分块、交付格式），"
+            "且不得与祖先任务重复。复杂的收口判断留在自己这一层。\n"
+        )
+    else:
+        posture = "你是叶子执行者：不要尝试再次委派或其他 Subagent。\n"
     return (
         f"\n\n{PROJECT_PATH_MARKER}\n"
         f"ROOT_DIR = {root_dir}\n"
-        "你是叶子执行者：不要尝试再次委派或其他 Subagent。\n"
+        + posture
     )
 
 
@@ -88,14 +100,29 @@ def skill_quick_reference(
     body: str,
     limit: int = SKILL_EXCERPT_LIMIT,
 ) -> str:
-    """注入子 Agent 的技能快速参考。正文超过 limit 时只给摘要并允许失败后再加载。"""
-    excerpt = body[:limit]
-    text = (
-        f"\n\n---\n\n# 技能 {name} 快速参考\n\n{excerpt}\n\n"
-        + _SKILL_EXCERPT_RULES
-    )
-    if len(body) > limit:
-        text += f"> 以上为摘要。仅当脚本失败时再调用 Skill(name=\"{name}\")\n"
+    """注入子 Agent 的技能快速参考。
+
+    正文超过 limit 时只给前缀，并在截断处显式标注省略字数——截断点可能落在
+    句子或列表中间，不标注会让人误以为正文到此结束（守则、输出契约、检查清单
+    往往正好在被截掉的后半段）。
+    """
+    truncated = len(body) > limit
+    excerpt = body[:limit] if truncated else body
+
+    text = f"\n\n---\n\n# 技能 {name} 快速参考\n\n{excerpt}"
+    if truncated:
+        omitted = len(body) - limit
+        text += (
+            f"\n\n> ↑ 正文在此处被截断，其后还有约 {omitted} 字（不是本节结尾），"
+            f"断点通常落在句子或列表中间。\n"
+        )
+    text += "\n\n" + _SKILL_EXCERPT_RULES
+    if truncated:
+        text += (
+            f"> 需要完整守则 / 输出契约 / 检查清单 / 流程细节时，"
+            f"调用 Skill(name=\"{name}\") 获取全文；"
+            f"但不要为看说明而跳过上面已给的脚本模板。\n"
+        )
     else:
         text += f"> 完整说明已注入。不要再调用 Skill(name=\"{name}\")。\n"
     return text

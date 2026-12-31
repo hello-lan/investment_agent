@@ -20,6 +20,7 @@ offload_summary_chars: 200
 - 本子 Agent 强制单票单年：即使 skill 支持批量，也只处理 task 里这一个 `code` 和一个 `year`
 - 确认 task 只有一个 code、一个 year 之后，先做级联预检，再从断点起按 skill 步骤执行
 - system 已注入 skill 快速参考时：优先按注入内容跑脚本；快速参考不够（截断）或脚本失败需要完整约定时，再调用 `Skill(name="annual-report-prepare")`
+- **禁止用 `--help` 探测脚本参数**：skill「四步速查」已给全参数；只有按模板执行报参数错误时，才允许对单个脚本探测一次
 - 优先 `run_python_script`。删除下游产物用 `run_command` 针对具体文件路径；仅当专用工具不可用时才用 `run_command` 跑其它命令
 - `read_file` 只许读索引 JSON。禁止读年报 Markdown 或 PDF；禁止通读 `scripts/*.py`
 - 校验 JSON 里 **`errors` 为空即成功**（可附带 `warnings`）。禁止因 warning 搜年报或手写索引

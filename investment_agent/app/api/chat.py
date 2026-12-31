@@ -17,6 +17,9 @@ from pydantic import BaseModel, Field
 
 from ...agent import AgentRunner
 from ...agent.group import GroupAgentRunner
+from ...agent.group.capabilities import build_member_capability_profile
+from ...agent.registry_container import AgentRegistry
+from ...agent.skills.loader import get_skill
 from ...config import ROOT_DIR
 from ..config_factory import get_provider, load_agent_run_config
 from ..services.group_service import GroupService
@@ -96,11 +99,13 @@ class ChatRequest(BaseModel):
     context_mode: str | None = None
     collaboration_mode: str | None = None
     mention_agent_ids: list[str] = Field(default_factory=list)
+    think_mode: bool | None = None
 
 
 class RetryRequest(BaseModel):
     session_id: str
     model_id: str | None = None
+    think_mode: bool | None = None
 
 
 class EditRequest(BaseModel):
@@ -108,6 +113,29 @@ class EditRequest(BaseModel):
     message_id: str
     message: str
     model_id: str | None = None
+    think_mode: bool | None = None
+
+
+def _parse_think_mode(value) -> bool | None:
+    """解析 think_mode：缺失返回 None；兼容 bool / 字符串。"""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
+def _apply_think_mode_override(config, think_mode: bool | None) -> None:
+    """仅当模型支持 Think Mode 时允许请求覆盖默认开关。"""
+    if think_mode is None:
+        return
+    if getattr(config, "supports_thinking", False):
+        config.think_mode = bool(think_mode)
 
 
 # ── 请求解析（HTTP 层专属）────────────────────────────────────────────
@@ -118,12 +146,13 @@ async def _parse_request_payload(
 ) -> tuple[
     str | None, str, str | None, str | None,
     str | None, str | None, str | None, str | None,
-    list[str],
+    list[str], bool | None,
 ]:
     """解析请求体：支持 JSON 和 multipart/form-data（带文件上传）。
 
     返回: session_id, message, agent_id, uploaded_path, model_id,
-          context_mode, collaboration_mode, group_id, mention_agent_ids
+          context_mode, collaboration_mode, group_id, mention_agent_ids,
+          think_mode
     uploaded_path 为相对项目根的路径（正斜杠），如 data/uploads/xxx.pdf。
     """
     content_type = request.headers.get("content-type", "")
@@ -138,6 +167,7 @@ async def _parse_request_payload(
             _normalize_collaboration_mode(body.collaboration_mode),
             group_id,
             _normalize_mention_ids(body.mention_agent_ids),
+            body.think_mode,
         )
 
     if "multipart/form-data" in content_type:
@@ -150,6 +180,7 @@ async def _parse_request_payload(
         collaboration_mode = _normalize_collaboration_mode(str(form.get("collaboration_mode") or ""))
         group_id = (form.get("group_id") or "").strip() or None
         mention_agent_ids = _parse_mention_form_value(form.get("mention_agent_ids"))
+        think_mode = _parse_think_mode(form.get("think_mode"))
         upload = form.get("file")
 
         filename_attr = getattr(upload, "filename", None)
@@ -157,6 +188,7 @@ async def _parse_request_payload(
             return (
                 session_id, message, agent_id, None, model_id,
                 context_mode, collaboration_mode, group_id, mention_agent_ids,
+                think_mode,
             )
 
         filename = normalize_name(str(filename_attr))
@@ -177,6 +209,7 @@ async def _parse_request_payload(
         return (
             session_id, message, agent_id, uploaded_path, model_id,
             context_mode, collaboration_mode, group_id, mention_agent_ids,
+            think_mode,
         )
 
     raise HTTPException(status_code=415, detail="仅支持 application/json 或 multipart/form-data")
@@ -185,6 +218,13 @@ async def _parse_request_payload(
 async def _load_group_members(group: dict, storage: SqliteStorage) -> list[dict]:
     """加载群成员：运行配置 + 展示信息（名称/头像/描述）。"""
     members: list[dict] = []
+    registry = AgentRegistry()
+    registry.bootstrap_default_tools()
+    tool_descriptions: dict[str, str] = {}
+    tool_capabilities: dict[str, tuple[str, ...]] = {}
+    for info in registry.get_all_tool_infos():
+        tool_descriptions[info["name"]] = info.get("description") or ""
+        tool_capabilities[info["name"]] = tuple(info.get("capability_tags") or ())
     for member_id in group.get("member_agent_ids") or []:
         row = await storage.get_agent_config(member_id)
         if not row:
@@ -201,6 +241,22 @@ async def _load_group_members(group: dict, storage: SqliteStorage) -> list[dict]
             "description": " ".join((row.get("description") or "").split()),
             "config": config,
         })
+        skill_descriptions = {}
+        skill_capabilities = {}
+        for skill_name in getattr(config, "skills", ()) or ():
+            skill = get_skill(str(skill_name))
+            if skill is not None:
+                skill_descriptions[str(skill_name)] = skill.description
+                skill_capabilities[str(skill_name)] = tuple(
+                    getattr(skill, "capability_tags", ()) or ()
+                )
+        members[-1]["capability_profile"] = build_member_capability_profile(
+            members[-1],
+            tool_descriptions=tool_descriptions,
+            tool_capabilities=tool_capabilities,
+            skill_descriptions=skill_descriptions,
+            skill_capabilities=skill_capabilities,
+        )
     return members
 
 
@@ -237,6 +293,9 @@ async def _start_group_chat(
     context_mode: str | None,
     uploaded_path: str | None,
     mention_agent_ids: list[str] | None = None,
+    collaboration_mode: str | None = None,
+    approved_plan_id: str | None = None,
+    plan_draft_id: str | None = None,
 ) -> dict[str, str]:
     """群聊分支：加载群定义与成员，交由 GroupAgentRunner 驱动。"""
     group = await GroupService.get_group(group_id)
@@ -266,7 +325,10 @@ async def _start_group_chat(
         session_id=session_id or str(uuid.uuid4()),
         message=message,
         context_mode=context_mode,
+        collaboration_mode=collaboration_mode,
         mention_agent_ids=direct_member_ids,
+        approved_plan_id=approved_plan_id,
+        plan_draft_id=plan_draft_id,
     )
     config = SimpleNamespace(agent_name=group.get("name") or "群聊", agent_id=None)
     return await _start_background_task(
@@ -303,6 +365,7 @@ async def start_chat(request: Request):
     (
         session_id, message, agent_id, uploaded_path, model_id,
         context_mode, collaboration_mode, group_id, mention_agent_ids,
+        think_mode,
     ) = await _parse_request_payload(request)
     final_message = build_user_message(message, uploaded_path)
     if not final_message.strip():
@@ -317,9 +380,11 @@ async def start_chat(request: Request):
             context_mode=context_mode,
             uploaded_path=uploaded_path,
             mention_agent_ids=mention_agent_ids,
+            collaboration_mode=collaboration_mode,
         )
 
     config = await load_agent_run_config(agent_id, model_id=model_id)
+    _apply_think_mode_override(config, think_mode)
     runner = AgentRunner(storage=SqliteStorage())
     task_id, session_id = await runner.start(
         session_id=session_id or str(uuid.uuid4()),
@@ -372,6 +437,7 @@ async def retry_chat(body: RetryRequest):
     agent_id = await storage.get_session_agent_id(session_id)
     model_id = (body.model_id or "").strip() or None
     config = await load_agent_run_config(agent_id, model_id=model_id)
+    _apply_think_mode_override(config, body.think_mode)
 
     runner = AgentRunner(storage=storage)
     task_id, session_id = await runner.setup(session_id, config)
@@ -408,6 +474,7 @@ async def edit_chat(body: EditRequest):
     agent_id = await storage.get_session_agent_id(session_id)
     model_id = (body.model_id or "").strip() or None
     config = await load_agent_run_config(agent_id, model_id=model_id)
+    _apply_think_mode_override(config, body.think_mode)
 
     runner = AgentRunner(storage=storage)
     task_id, session_id = await runner.setup(session_id, config)

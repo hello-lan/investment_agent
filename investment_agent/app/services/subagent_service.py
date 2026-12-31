@@ -7,7 +7,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 
-from ...agent.core.subagent_config import normalize_subagent_runtime_dict
+from ...agent.core.subagent.config import normalize_subagent_runtime_dict
 from ..db import get_db
 
 # 合法工具名：字母开头，字母数字下划线，2-64 字符
@@ -74,6 +74,7 @@ def _row_to_dict(row) -> dict:
     d["skills"] = _parse_json_list(d.get("skills"))
     d["model_id"] = d.get("model_id") or ""
     d["runtime_config"] = _parse_runtime_config(d.get("runtime_config"))
+    d["meta"] = bool(d.get("meta"))
     d["builtin"] = False
     d["dynamic"] = False
     return d
@@ -130,7 +131,7 @@ class SubagentService:
         async with get_db() as db:
             cursor = await db.execute(
                 "SELECT id, name, description, system_prompt, model_id, "
-                "tools, skills, created_at, updated_at "
+                "tools, skills, meta, created_at, updated_at "
                 "FROM subagents ORDER BY created_at"
             )
             rows = await cursor.fetchall()
@@ -211,6 +212,7 @@ class SubagentService:
         tools: list[str] | None = None,
         skills: list[str] | None = None,
         runtime_config: dict | None = None,
+        meta: bool = False,
     ) -> str:
         from .subagent_seed import builtin_names
 
@@ -234,8 +236,8 @@ class SubagentService:
         async with get_db() as db:
             await db.execute(
                 "INSERT INTO subagents (id, name, description, system_prompt, "
-                "model_id, tools, skills, runtime_config, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "model_id, tools, skills, runtime_config, meta, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     subagent_id,
                     name,
@@ -245,6 +247,7 @@ class SubagentService:
                     json.dumps(SubagentService.sanitize_tools(tools)),
                     json.dumps(SubagentService.sanitize_skills(skills)),
                     runtime_json,
+                    1 if meta else 0,
                     now,
                     now,
                 ),
@@ -262,6 +265,7 @@ class SubagentService:
         tools: list[str] | None = None,
         skills: list[str] | None = None,
         runtime_config: dict | None = None,
+        meta: bool = False,
     ) -> bool:
         from .subagent_seed import builtin_names, is_builtin_id
 
@@ -295,7 +299,7 @@ class SubagentService:
 
             await db.execute(
                 "UPDATE subagents SET name=?, description=?, system_prompt=?, "
-                "model_id=?, tools=?, skills=?, runtime_config=?, updated_at=? WHERE id=?",
+                "model_id=?, tools=?, skills=?, runtime_config=?, meta=?, updated_at=? WHERE id=?",
                 (
                     name,
                     description or "",
@@ -304,6 +308,7 @@ class SubagentService:
                     json.dumps(SubagentService.sanitize_tools(tools)),
                     json.dumps(SubagentService.sanitize_skills(skills)),
                     runtime_json,
+                    1 if meta else 0,
                     _now(),
                     subagent_id,
                 ),

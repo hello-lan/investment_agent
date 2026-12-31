@@ -11,6 +11,7 @@ class BaseSkill(ABC):
     tools: list[str] = []        # Skill 依赖的外部工具名
     skill_type: str = SkillType.ATOMIC
     depends_on: list[str] = []   # orch skill 依赖的原子 skill 名称列表
+    capability_tags: tuple[str, ...] = ()
 
     @property
     @abstractmethod

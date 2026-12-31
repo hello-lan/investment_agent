@@ -313,9 +313,8 @@ def mount_retrieve_tools(engine, names: set[str]) -> list[dict]:
         if instance.get("template") not in (None, "", TEMPLATE_ID, *LEGACY_TEMPLATE_IDS):
             continue
         tool = HttpRetrieveTool(instance)
-        engine.register_tool(tool.schema, tool.run)
+        engine.register_tool(tool.schema, tool.run, risk_level=tool.risk_level)
         mounted.append(instance)
     if mounted:
-        engine._system_prompt += prompt_section(mounted)
-        engine._prompt_builder = None
+        engine.append_system_prompt(prompt_section(mounted))
     return mounted

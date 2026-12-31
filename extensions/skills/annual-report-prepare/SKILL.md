@@ -1,16 +1,18 @@
 ---
 name: annual-report-prepare
-description: 为 A 股准备年报三件套（下载 PDF → 转 Markdown → 建索引）。支持单票单期，也支持多股票、多年份批量。触发词包括"下载年报"、"准备年报"、"PDF转Markdown"、"建索引"、"download financial reports"、"pdf to md"等。
+description: 为 A 股准备年报、半年报三件套（下载 PDF → 转 Markdown → 建报告期感知索引）；季报仅尽力下载、索引不保证。支持单票单期，也支持多股票、多年份批量。触发词包括"下载年报/半年报/中报"、"准备报告"、"PDF转Markdown"、"建索引"、"download financial reports"、"pdf to md"等。
 ---
 
-# 年报准备（下载 → 转写 → 建索引）
+# 财报准备（下载 → 转写 → 建索引）
 
-为用户指定的股票与报告期准备三件套：PDF、Markdown、同级章节索引。支持一只或多只股票、一个或多个报告期。按「股票 × 报告期」逐份处理：每份按产物链级联检查，缺哪环就从哪环起重跑。不要通读年报。
+为用户指定的股票与报告期准备三件套：PDF、Markdown、同级章节索引。**完整支持年报与半年报**；季报可走下载入口，但转写/索引为尽力而为、不保证校验通过。支持一只或多只股票、一个或多个报告期。按「股票 × 报告期」逐份处理：每份按产物链级联检查，缺哪环就从哪环起重跑。不要通读报告。
 
 ## 任务范围
 
 - 解析用户意图得到一组 `(code, 报告期)`；单票单期与批量（多股票、年份区间、近 N 年、`names`）均可
 - 下载阶段可一次拉多票/多年份；转写与建索引仍按每份报告独立执行级联
+- **年报 / 半年报**：按完整三件套交付（PDF → MD → 索引 v3 → 校验）
+- **季报**：仅尽力下载；若用户仍要求转写/索引，可尝试但不得按年报/半年报完整性标准交卷；缺章或校验失败记 `status: failed` 并说明「季报索引不保证」
 - 未指定年份时：可按用户「近 N 年」展开；完全未说年份则先问清，或明确告知将使用脚本默认（当前年往前 5 年）再执行
 - 原因说明：链路长时批量会占上下文——优先先批量下载，再逐份转写/建索引；交卷时用清单汇总，不要贴正文
 
@@ -30,6 +32,7 @@ base_dir = data/reports
 | PDF | `{base_dir}/pdf/{code}/{stem}.pdf`（默认 `data/reports/pdf/{code}/`） |
 | Markdown | `{base_dir}/md/{code}/{stem}.md` |
 | 索引 | `{base_dir}/md/{code}/{stem}.sections.json` |
+| 审计记录 | `{base_dir}/md/{code}/{stem}.sections.audit.json` |
 
 `{stem}` 与 PDF 文件名去掉扩展名相同（下载脚本按公告标题命名）。PDF、Markdown、索引用同一个 stem。
 
@@ -42,12 +45,30 @@ base_dir = data/reports
 | `scripts/download_report.py` | 多数据源下载编排器（支持多票、年份区间） |
 | `scripts/sources/*.py` | 巨潮 / 东方财富 / 新浪爬虫 |
 | `scripts/pdf2markdown_fast.py` | PDF→MD（pdfplumber） |
-| `scripts/build_outline_index.py` | **主路径**：PDF 书签 → MD 行号，生成章节索引 |
-| `scripts/build_minimal_index.py` | **兜底**：无书签整份回退 / Agent 补缺时的 MD 目录方案 |
+| `scripts/build_outline_index.py` | **统一主路径**：多源锚点融合 → MD 行号；歧义时输出模型审查包 |
+| `scripts/build_minimal_index.py` | **兼容/诊断**：仅用 Markdown 目录的补缺来源 |
 | `scripts/fill_sections_index.py` | 把 MD fallback 中缺的顶层/children 合并进主索引 |
-| `scripts/validate_sections_index.py` | 校验索引 |
+| `scripts/validate_sections_index.py` | 校验索引与同级 audit 状态 |
+
+### 四步速查（参数照抄，默认不要用 `--help` 探测）
+
+```text
+① 下载     download_report.py          kwargs={"stock": "{code}", "start": {year}, "end": {year}, "category": "{category}", "save_dir": "{base_dir}/pdf"}
+② 转写     pdf2markdown_fast.py        argv=["{pdf}", "-o", "{md}"]
+③ 建索引   build_outline_index.py      argv=["--pdf", "{pdf}", "--md", "{md}", "--output", "{index}", "--pretty"]
+④ 校验     validate_sections_index.py  argv=["{index}"]
+```
+
+只在上面模板报「参数错误」时，才对单个脚本用一次 `--help`；参数已齐全就不要探测。
 
 **优先 `run_python_script`**（cwd=项目根）。**禁止 `cd`**。仅当专用工具不可用时再用 `run_command`。
+
+### 技能运行前置与错误处理
+
+- 当前 Agent 必须先挂载/启用 `annual-report-prepare`；子 Agent 的动态 skill 还会被裁剪到父 Agent 已授权范围。
+- 只允许调用上表和调用模板中列出的真实入口，禁止猜 `prepare_reports.py`、`prepare_report.py`、`fetch_report.py`、`main.py` 等别名。
+- `run_python_script` 返回「当前 Agent 未启用任何技能」或文件工具返回「禁止访问敏感目录: extensions/skills/annual-report-prepare」时，说明技能未挂载，立即停止并报告 `status: failed`、`reason: annual-report-prepare skill not mounted/authorized`。不要继续探测脚本或改用其它路径。
+- 脚本不存在时只核对本文给出的入口名；不要连续尝试多个猜测路径。真实下载入口固定为 `scripts/download_report.py`。
 
 ## 级联预检（确认参数后必须先做）
 
@@ -66,8 +87,9 @@ base_dir = data/reports
 
 只认文件名里包含该报告期、且匹配类别的文件：
 
-- 年报：含「年度报告」或「年报」
-- 半年报 / 季报：按用户给定类别匹配
+- 年报：「年度报告」或「年报」，且排除「半年度/半年报/中期报告/季度报告」
+- 半年报：含「半年度报告」「半年报」「中期报告」或「中报」
+- 季报：含「季度报告」或「季报」
 - 含「摘要」的跳过；其它报告期不看
 
 PDF 命中后记下 `stem`（文件名去扩展名）。MD / 索引须与同一 `stem` 对应；PDF 缺失时，仍按报告期+类别匹配 md 目录里待清理的旧 MD / `.sections.json`。
@@ -78,10 +100,18 @@ PDF 命中后记下 `stem`（文件名去扩展名）。MD / 索引须与同一 
 
 | 断点 | 先删除（即使文件还在也要删） | 再执行 |
 |------|------------------------------|--------|
-| PDF 缺失 | 本期已匹配到的 MD + `.sections.json`（含孤立索引） | 步骤 1 → 步骤 2 → 步骤 3 |
-| PDF 有、MD 缺失 | 同 stem（或本期匹配到）的 `.sections.json` | 步骤 2 → 步骤 3 |
+| PDF 缺失 | 本期已匹配到的 MD + `.sections.json` + `.sections.audit.json`（含孤立产物） | 步骤 1 → 步骤 2 → 步骤 3 |
+| PDF 有、MD 缺失 | 同 stem（或本期匹配到）的 `.sections.json` + `.sections.audit.json` | 步骤 2 → 步骤 3 |
 | PDF+MD 有、索引缺失 | （下游已无，无需删） | 步骤 3 |
-| 三件都有 | 不删 | 不跑，该份记 `status: ready` |
+| 三件文件名都在 | 见下方「不能直接 ready」 | 可能仍需步骤 3 |
+
+**不能直接 `ready`（即使 PDF+MD+索引文件都在）**：
+
+- 缺少同级 `.sections.audit.json`，或 audit `status` 不是 `ready`
+- 索引 `index_version` 为 2，或缺少 v3 字段（`report_type` / `period_start` / `period_end` / `period_label`）
+- 对索引跑 `validate_sections_index.py` 后 `errors` 非空
+
+上述情况：先删该 stem 的 `.sections.json` + `.sections.audit.json`，再从步骤 3 重建。仅当三件齐全、audit=`ready`、且校验无 errors 时，才记该份 `status: ready` 并跳过。
 
 硬性要求：
 
@@ -111,10 +141,10 @@ PDF 命中后记下 `stem`（文件名去扩展名）。MD / 索引须与同一 
 | 单个年份（如「2024 年报」） | `--start` 与 `--end` **相同** | `--start 2024 --end 2024` |
 | 年份区间（如「2020–2024」） | `--start` / `--end` 分别为起止年 | `--start 2020 --end 2024` |
 | 近 N 年 | 换算为起止年后传入 | 近 3 年 → 当前年起算 |
-| 多只股票 | `--names` 逗号分隔，或多次 `--stock` | `--names 茅台,五粮液` |
+| 多只股票 | `--names` 逗号分隔（不要重复传 `--stock`） | `--names 茅台,五粮液` |
 | "年报" / "年度报告" | `--category 年报` | 默认 |
 | "半年报" / "中报" | `--category 半年报` | |
-| "季报" | `--category 季报` | |
+| "季报" | `--category 季报` | 仅尽力下载；Q1/Q3 未区分，索引不保证 |
 
 批量时优先一次 `download_report.py` 拉齐缺 PDF 的票/年份，再进入转写。
 
@@ -130,6 +160,18 @@ run_python_script(
 )
 ```
 
+半年报 / 中报同样走单票单期模板，只改 `category`，不要改脚本入口：
+
+```text
+run_python_script(
+  script_path="extensions/skills/annual-report-prepare/scripts/download_report.py",
+  kwargs={"stock": "002027", "start": 2026, "end": 2026, "category": "半年报", "save_dir": "{base_dir}/pdf"},
+  timeout_seconds=120
+)
+```
+
+任务说「2026 半年报 / 中报 / 中期报告」时，年份仍是 2026，`category` 必须是 `半年报`；下载成功后以脚本返回的新 PDF 路径作为 `stem`，不要自行拼成年度报告文件名。
+
 多票多年份：
 
 ```text
@@ -140,7 +182,7 @@ run_python_script(
 )
 ```
 
-其它 kwargs：`name`（单只）/ `names`（多只）/ `source`（如 `eastmoney`）。
+其它 kwargs：`name`（单只）/ `names`（多只）/ `source`（取值 `cninfo` / `eastmoney` / `sina`，默认按该优先级自动切换）。
 
 ```bash
 python extensions/skills/annual-report-prepare/scripts/download_report.py \
@@ -179,37 +221,70 @@ run_python_script(
 
 ## 步骤 3：建章节索引
 
-给一份年报生成最多两级的 chapter 索引 JSON。**主路径用 PDF 书签**，行号仍落在已转写的 Markdown 上；不负责 digest、分析结论或通读全文。批量时对每份缺索引的报告各执行一轮。步骤 3 需要同 stem 的 PDF + MD 都已就绪。
+给一份报告生成最多两级的 chapter 索引 JSON。主脚本统一融合 PDF 书签、目录 GOTO 链接、目录文本、PDF 正文标题和 Markdown 目录/正文证据，最终行号始终落在已转写的 Markdown 上。不要通读报告。步骤 3 需要同 stem 的 PDF + MD 都已就绪。
 
 ### 强制执行顺序（违反即失败）
 
 | 顺序 | 动作 |
 |------|------|
-| 3.1 | 跑 `build_outline_index.py`（PDF 书签主路径） |
-| 3.2 | 若 3.1 非 0（无书签 / 定位过少）→ 整份改跑 `build_minimal_index.py` 写出同路径索引 |
-| 3.3 | 跑 `validate_sections_index.py` |
-| 3.4 | **Agent 目视检查**章节树是否完整（见下方清单；只读 `.sections.json`，不通读年报） |
-| 3.5 | 判定不完整 → **只允许脚本补缺闭环**（见下）；禁止对年报 `.md` 多轮搜读 |
-| 3.6 | 补缺后仍不完整 / 仍 `errors` → **硬失败该份**（见「失败回退」）；继续下一份 |
+| 3.1 | 跑 `build_outline_index.py` 的统一自动流程（文件名无法判断报告期时可加 `--report-type annual\|semiannual`） |
+| 3.2 | 退出码含义：`0`=成功写出索引；`2`=`needs_model_decision`（读审查包仲裁）；`1`=失败（stdout 含 `status: failed` / error，记 failed 或按错误决定是否补缺，不要当仲裁） |
+| 3.3 | 退出码 `2` 时，用 `--choice chapter_id=candidate_id` 与 `--expect-fingerprint` 重跑；多个待决章节可重复传 `--choice` |
+| 3.4 | 只有退出码 `0` 且 audit 为 `ready` 后，才跑 `validate_sections_index.py` |
+| 3.5 | **Agent 目视检查**章节树是否完整（只读 `.sections.json`） |
+| 3.6 | 仍缺章/错位时，才使用 minimal + fill 兼容补缺闭环；仍失败则记 failed |
 
-### 3.5 脚本补缺闭环（唯一允许的修复路径）
+### 模型仲裁规则
 
-判定不完整后，**按顺序只做这些事**，不得插入对年报 `.md` 的 `search_text` / `read_file`：
+退出码 `2` 不是脚本异常，而是 `needs_model_decision`。stdout 审查包已经包含每个待决章节的候选行及该行前后各 5 行，不允许再读取年报正文扩大上下文。
+
+当前 Agent 只能执行以下动作：
+
+1. 比较审查包中的候选上下文。
+2. 为每个 pending 章节选择一个**真实正文标题**的 `candidate_id`。
+3. 用原命令加 `--choice` 重跑。
+
+选择时排除目录行、表格行、正文交叉引用、页码和“续”页；不得创造审查包之外的候选，也不得手写行号。
+
+```text
+run_python_script(
+  script_path="extensions/skills/annual-report-prepare/scripts/build_outline_index.py",
+  argv=[
+    "--pdf", "{base_dir}/pdf/<code>/<stem>.pdf",
+    "--md", "{base_dir}/md/<code>/<stem>.md",
+    "--output", "{base_dir}/md/<code>/<stem>.sections.json",
+    "--choice", "financial_report_consolidated_income_statement=cand_L6854",
+    "--expect-fingerprint", "<审查包里的 input_fingerprint>",
+    "--pretty"
+  ]
+)
+```
+
+如果当前模型也无法从候选中确定入口，才允许使用 Markdown 1-based 行号做受控覆盖：
+
+```text
+--manual-line financial_report_consolidated_income_statement=6854
+```
+
+人工覆盖只作为模型仲裁失败后的兜底，不允许在正常待决流程中绕过候选判断。
+
+### 审计文件
+
+建索引时同级生成 `{stem}.sections.audit.json`，记录输入哈希、证据来源统计、候选分数、最终选择和 warnings。`.sections.json` 契约不变。
+
+- `status: ready`：正式索引已写出，可校验。
+- `status: needs_model_decision`：没有写出正式索引，必须完成模型仲裁。
+- `status: failed`：保留错误原因，不得交卷。
+
+### 兼容补缺闭环
+
+统一自动流程已覆盖无书签、部分书签和 PDF 正文标题被 Markdown 漏转的情况。只有自动流程成功但目视仍缺章/children 时，才运行以下兼容路径：
 
 1. `build_minimal_index.py` → 临时 `{stem}.sections.md-fallback.json`
-2. `fill_sections_index.py` 把缺章 / 空 children / 错位章合并进主索引
+2. `fill_sections_index.py` 合并缺章或空 children
 3. 删除临时 fallback 文件
 4. 再跑 `validate_sections_index.py`
-5. 再做一次目视检查（仍只看 `.sections.json`）
-
-补缺阶段**禁止**：
-
-- 对 `{stem}.md`（或任何年报正文）调用 `search_text` / `read_file`
-- 手写、拼贴、局部改写 `.sections.json`
-- 用「再搜一次标题」「再读一段正文确认行号」代替 `fill_sections_index.py`
-- 跳过 fill、只跑 minimal 后继续在 MD 里考古
-
-若 fallback / fill / 二次目视后仍不完整 → 直接进入 3.6，**不要**开始长程排查。
+5. 再看一次 `.sections.json`
 
 ### 校验结果判定
 
@@ -218,10 +293,12 @@ run_python_script(
 | 情况 | 动作 |
 |------|------|
 | `errors` 为空（无论 `warnings`） | 进入 Agent 目视检查；检查通过则记下路径，继续下一份或交卷 |
-| `errors` 非空，或 outline/minimal build 均非 0 | 进入 3.5 脚本补缺；补缺后仍失败 → 3.6 |
-| 目视发现缺章 / 标题错位 / 缺 children | **必须**走 3.5；禁止改读年报 MD |
+| `errors` 非空，或 audit 不是 `ready` | 不交卷；按错误决定重跑仲裁或补缺 |
+| 目视发现缺章 / 标题错位 / 缺 children | 先跑兼容补缺闭环；仍失败则记 failed |
 
 **`warnings` 不是失败，也不单独触发补全。** 禁止因 warning 继续 `search_text`/`read_file` 扫年报或手写索引。
+
+v3 索引会按报告期校验必需财务节点：年报要求审计报告、三张合并报表、会计政策和合并附注；半年报要求三张合并报表、会计政策和合并附注，审阅报告存在时使用独立 `financial_report_review_report` 节点。`quarterly` 不强制上述必需财务节点（索引不保证）。
 
 禁止：用 grep/read 扫全文替代脚本；因 warning 或标题错位长探索；改写 Output contract；通读 `scripts/*.py` 或预读全部 `references/`；手写整份索引。
 
@@ -230,16 +307,16 @@ run_python_script(
 只读 `{stem}.sections.json` 的 `chapters`（标题 / `chapter_id` / 行号 / children）。**禁止为做本检查去读年报 `.md`。** 检查：
 
 - 顶层是否有：公司简介/主要财务指标、管理层讨论与分析（或明显同义标题）
-- 是否具备 6 个 `financial_report_*`：审计、合并资产负债/现金流/利润、会计政策、合并附注
+- 年报是否具备审计、合并资产负债/现金流/利润、会计政策、合并附注；半年报是否具备合并资产负债/现金流/利润、会计政策、合并附注，审阅报告存在时应有独立审阅节点
 - 简介章 / 管理层讨论章是否有合理 `children`；`financial_report_notes` 是否有附注科目 `children`
 - 有无空区间、行号明显乱序/重叠（仅凭 JSON 判断）
-- **标题错位（高优先级）**：`financial_report_*` 的 `title` 在去掉 `财务报告-` 前缀后，应能一眼看出对应报表名（如「合并利润表」「合并现金流量表」「审计报告」）。若 title 是会计政策长句、附注段落碎片、或与 `chapter_id` 明显不符（例如 id 是利润表但 title 像「当期净损益中属于少数股东…」「的现金流量纳入合并现金流量表…」）→ **视为不完整**，走 3.5，禁止自己在 MD 里重定位后改 JSON
+- **标题错位（高优先级）**：`financial_report_*` 的 `title` 在去掉 `财务报告-` 前缀后，应能对应审计/审阅报告、合并资产负债表、合并利润表、合并现金流量表、会计政策或合并附注。校验器已做语义检查；若仍发现错位，不手改 JSON。
 
-任一项明显缺失或错位 → 走 3.5 补缺；全部看起来齐全 → 交卷该份。
+任一项明显缺失或错位 → 走兼容补缺闭环；全部看起来齐全 → 交卷该份。
 
 ### 调用模板
 
-书签主路径（优先）：
+统一自动流程：
 
 ```text
 run_python_script(
@@ -253,20 +330,7 @@ run_python_script(
 )
 ```
 
-无书签整份回退 / 补缺来源：
-
-```text
-run_python_script(
-  script_path="extensions/skills/annual-report-prepare/scripts/build_minimal_index.py",
-  argv=[
-    "{base_dir}/md/<code>/<stem>.md",
-    "--output", "{base_dir}/md/<code>/<stem>.sections.json",
-    "--pretty"
-  ]
-)
-```
-
-补缺合并（Agent 判定不完整时；fallback 用临时路径）：
+兼容补缺（仅在 3.6）：
 
 ```text
 run_python_script(
@@ -302,18 +366,20 @@ run_python_script(
 
 ### Output contract（不可协商）
 
-顶层至少：`report_file`、`company`、`ticker`、`year`、`index_version`、`chapters`
+顶层至少：`report_file`、`company`、`ticker`、`year`、`report_type`、`period_start`、`period_end`、`period_label`、`index_version`、`chapters`
 
-每个 chapter 至少：`chapter_id`、`title`、`line_start`、`line_end`；可选 `children`
+每个 chapter 至少：`chapter_id`、`title`、`line_start`、`line_end`；普通章节可带 `chapter_role`，附注章节可带 `children`。
 
-脚本行为：顶层优先来自 PDF 书签（MD 目录为回退）；`财务报告` 不保留为父节点，报表条目提升为 `财务报告-xxx`；仅对「公司简介和主要财务指标」「管理层讨论与分析」「财务报告-合并报表附注」展开一层 children；最多两级。行号始终相对 Markdown。
+新生成索引使用 `index_version: 3`。主路径 `report_type` 取 `annual` 或 `semiannual`（`quarterly` 仅尽力，不保证索引完整）。年报常用 `period_start=YYYY-01-01`、`period_end=YYYY-12-31`；半年报常用 `period_start=YYYY-01-01`、`period_end=YYYY-06-30`。普通章节角色取 `profile`、`mda`、`governance`、`important_matters`、`share_capital`、`bonds` 或 `other`。若会计政策位于合并附注内部，可用 `contained_in: financial_report_notes` 标记嵌套区间。
 
-### 失败回退（3.6：补缺后仍不完整 / 仍 errors）
+脚本行为：顶层锚点由 PDF 书签、目录链接、目录文本、PDF 正文标题和 Markdown 目录/正文融合产生；`财务报告` 不保留为父节点，报表条目提升为 `财务报告-xxx`；仅对「公司简介和主要财务指标」「管理层讨论与分析」「财务报告-合并报表附注」展开一层 children；最多两级。行号始终相对 Markdown。
 
-脚本补缺闭环已用尽后，**立刻**将该份记为失败，不要进入长程修复：
+### 失败回退（仲裁或补缺后仍失败）
+
+模型仲裁与补缺均已用尽后，**立刻**将该份记为失败，不要进入长程修复：
 
 1. 可选：只读 `references/` 中**一个**相关规则文件（非必须）
-2. 可选：对索引 JSON 或年报 MD 做 **最多 1 次** `search_text`（仅用于确认失败原因，不得据此手改整份索引）
+2. 可选：只读 `.sections.audit.json` 或审查包确认失败原因，不得据此手改整份索引
 3. 该份输出 `status: failed` + 一句 `reason`（如「利润表/现金流量表标题错位，outline 与 MD fallback 均未能纠正」）
 4. **立即继续下一份**（批量时）；不得为修这一份再开多轮工具。除非用户明确只要这一份，否则禁止在失败票上继续探索
 
@@ -322,8 +388,9 @@ run_python_script(
 ### Canonical rule files
 
 - `references/index-generation-rules.md`
-- `templates/section-index-template.json`
-- `references/usage-examples.md`
+- `templates/section-index-template.json`（半年报结构样例）
+
+不要读 `references/usage-examples.md` 或 `references/section-priority-rules.md`（已废弃，属于旧阅读技能）。
 
 ### Guardrails
 

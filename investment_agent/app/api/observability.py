@@ -311,8 +311,9 @@ def _prepare_export_traces(traces: list[dict]) -> tuple[list[dict], int]:
 @router.get("/export/traces")
 async def export_traces(
     session_id: str = Query(..., description="要导出的会话 ID"),
+    task_id: str | None = Query(None, description="仅导出该轮任务的日志"),
 ):
-    """导出指定会话的链路日志为 JSON（detail 不截断）。
+    """导出指定会话（或其中某一轮任务）的链路日志为 JSON（detail 不截断）。
 
     旧版 llm_request 仍按对话流只保留最长一条。增量记录全部保留，
     每条对话流的最后一条 messages 为折叠后的完整上下文。
@@ -324,24 +325,31 @@ async def export_traces(
         COALESCE(t.detail_size, LENGTH(t.detail)) AS detail_size,
         t.created_at
     FROM trace_log t
-    WHERE t.session_id = ?
-    ORDER BY t.created_at ASC"""
-
+    WHERE t.session_id = ?"""
+    trace_params: list = [session_id]
     cost_sql = """SELECT
         id, session_id, task_id, agent_name, model,
         input_tokens, output_tokens, cost_usd, currency, created_at
     FROM cost_log
-    WHERE session_id = ?
-    ORDER BY created_at ASC"""
+    WHERE session_id = ?"""
+    cost_params: list = [session_id]
+    if task_id:
+        trace_sql += " AND t.task_id = ?"
+        trace_params.append(task_id)
+        cost_sql += " AND task_id = ?"
+        cost_params.append(task_id)
+    trace_sql += " ORDER BY t.created_at ASC"
+    cost_sql += " ORDER BY created_at ASC"
 
     async with get_db() as db:
-        cursor = await db.execute(trace_sql, (session_id,))
+        cursor = await db.execute(trace_sql, tuple(trace_params))
         rows = await cursor.fetchall()
-        cost_cursor = await db.execute(cost_sql, (session_id,))
+        cost_cursor = await db.execute(cost_sql, tuple(cost_params))
         cost_rows = await cost_cursor.fetchall()
 
     if not rows:
-        raise HTTPException(status_code=404, detail="该会话暂无链路日志")
+        detail = "该任务暂无链路日志" if task_id else "该会话暂无链路日志"
+        raise HTTPException(status_code=404, detail=detail)
 
     raw_traces = []
     for r in rows:
@@ -354,6 +362,7 @@ async def export_traces(
 
     payload = {
         "session_id": session_id,
+        "task_id": task_id,
         "exported_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "count": len(traces),
         "count_before_dedupe": len(raw_traces),
@@ -369,8 +378,15 @@ async def export_traces(
     }
     content = json.dumps(payload, ensure_ascii=False, indent=2)
     safe_id = "".join(c if c.isalnum() or c in "-_" else "_" for c in session_id)[:48]
+    safe_task = (
+        "".join(c if c.isalnum() or c in "-_" else "_" for c in task_id)[:32]
+        if task_id else ""
+    )
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    filename = f"trace_{safe_id}_{stamp}.json"
+    filename = (
+        f"trace_{safe_id}_{safe_task}_{stamp}.json" if safe_task
+        else f"trace_{safe_id}_{stamp}.json"
+    )
 
     return Response(
         content=content.encode("utf-8"),
@@ -403,16 +419,18 @@ async def get_trace_sessions(
         )
         total = (await count_cursor.fetchone())["cnt"]
 
-        # 分页查询
+        # 分页查询（附带 sessions.title）
         sql = """SELECT
-            session_id,
-            MIN(agent_name) AS agent_name,
-            COUNT(DISTINCT task_id) AS task_count,
+            t.session_id,
+            MAX(s.title) AS title,
+            MIN(t.agent_name) AS agent_name,
+            COUNT(DISTINCT t.task_id) AS task_count,
             COUNT(*) AS event_count,
-            MIN(created_at) AS first_seen,
-            MAX(created_at) AS last_seen
-        FROM trace_log
-        GROUP BY session_id
+            MIN(t.created_at) AS first_seen,
+            MAX(t.created_at) AS last_seen
+        FROM trace_log t
+        LEFT JOIN sessions s ON s.id = t.session_id
+        GROUP BY t.session_id
         ORDER BY last_seen DESC
         LIMIT ? OFFSET ?"""
         cursor = await db.execute(sql, (page_size, offset))
@@ -471,18 +489,22 @@ async def get_sessions(
             return _sessions_cache["data"]
 
         sql = """SELECT
-            session_id,
-            MIN(agent_name) AS agent_name,
-            MIN(currency) AS currency,
-            COUNT(DISTINCT task_id) AS task_count,
-            SUM(input_tokens) AS total_input_tokens,
-            SUM(output_tokens) AS total_output_tokens,
-            SUM(cost_usd) AS total_cost_usd,
-            MIN(created_at) AS first_seen,
-            MAX(created_at) AS last_seen,
-            GROUP_CONCAT(DISTINCT model) AS models
-        FROM cost_log
-        GROUP BY session_id
+            c.session_id,
+            MAX(s.title) AS title,
+            MIN(c.agent_name) AS agent_name,
+            MIN(c.currency) AS currency,
+            COUNT(DISTINCT c.task_id) AS task_count,
+            SUM(c.input_tokens) AS total_input_tokens,
+            SUM(c.output_tokens) AS total_output_tokens,
+            SUM(c.cost_usd) AS total_cost_usd,
+            SUM(COALESCE(c.cache_read_tokens, 0)) AS total_cache_read_tokens,
+            SUM(COALESCE(c.cache_creation_tokens, 0)) AS total_cache_creation_tokens,
+            MIN(c.created_at) AS first_seen,
+            MAX(c.created_at) AS last_seen,
+            GROUP_CONCAT(DISTINCT c.model) AS models
+        FROM cost_log c
+        LEFT JOIN sessions s ON s.id = c.session_id
+        GROUP BY c.session_id
         ORDER BY last_seen DESC
         LIMIT ?"""
         cursor = await db.execute(sql, (clamp,))
@@ -491,6 +513,11 @@ async def get_sessions(
         for row in results:
             if row.get("total_cost_usd") is not None:
                 row["total_cost_usd"] = round(row["total_cost_usd"], 6)
+            # 命中率：cache_read / (cache_read + cache_creation)
+            cache_read = int(row.get("total_cache_read_tokens") or 0)
+            cache_create = int(row.get("total_cache_creation_tokens") or 0)
+            denom = cache_read + cache_create
+            row["cache_hit_ratio"] = round(cache_read / denom, 4) if denom > 0 else 0.0
 
         _sessions_cache["data"] = results
         _sessions_cache["time"] = now

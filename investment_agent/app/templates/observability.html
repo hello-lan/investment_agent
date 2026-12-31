@@ -6,56 +6,71 @@
 {% block content %}
 <div class="obs-wrap">
 
-  <div class="obs-controls">
-    <input id="sessionId" placeholder="session_id（可选，回车定位）">
-    <input id="taskId" placeholder="task_id（可选，过滤用）">
-    <select id="autoRefresh">
-      <option value="on" selected>自动刷新：开</option>
-      <option value="off">自动刷新：关</option>
-    </select>
-    <button id="btnRefresh">立即刷新</button>
-  </div>
-  <div class="obs-muted" id="lastUpdated">最后更新：-</div>
+  <header class="obs-header">
+    <div class="obs-header-text">
+      <h1 class="obs-title">运行观测</h1>
+      <p class="obs-subtitle">按会话查看执行链路、Token 与费用</p>
+    </div>
+    <div class="obs-header-actions">
+      <label class="obs-toggle">
+        <input type="checkbox" id="autoRefresh" checked>
+        <span>自动刷新</span>
+      </label>
+      <button type="button" class="obs-btn obs-btn-primary" id="btnRefresh">刷新</button>
+      <button type="button" class="obs-btn obs-btn-ghost" id="btnCleanup">清理旧数据</button>
+    </div>
+  </header>
 
-  <div class="obs-tabs">
-    <div class="obs-tab active" data-tab="traces">链路日志</div>
-    <div class="obs-tab" data-tab="tokens">Token 分析</div>
-    <div class="obs-tab" data-tab="cost">成本日志</div>
+  <div class="obs-toolbar">
+    <div class="obs-filters">
+      <input id="sessionId" type="text" placeholder="会话 ID，回车定位" autocomplete="off">
+      <input id="taskId" type="text" placeholder="任务 ID（可选）" autocomplete="off">
+    </div>
+    <div class="obs-muted" id="lastUpdated">最后更新 · —</div>
   </div>
 
-  <!-- Tab 1: 链路日志 -->
-  <div class="obs-tab-panel active" id="tab-traces">
+  <div id="obsNotice" class="obs-notice" style="display:none" role="status"></div>
+
+  <div class="obs-tabs" role="tablist">
+    <button type="button" class="obs-tab active" role="tab" data-tab="traces" aria-selected="true">链路</button>
+    <button type="button" class="obs-tab" role="tab" data-tab="tokens" aria-selected="false">Token</button>
+    <button type="button" class="obs-tab" role="tab" data-tab="cost" aria-selected="false">费用明细</button>
+  </div>
+
+  <!-- Tab 1: 链路 -->
+  <div class="obs-tab-panel active" id="tab-traces" role="tabpanel">
     <div class="obs-trace-layout">
-      <!-- 左侧：会话列表 -->
-      <div class="obs-session-sidebar">
+      <aside class="obs-session-sidebar">
         <div class="obs-sidebar-header">
-          <span>会话列表</span>
+          <span>会话</span>
           <span class="obs-sidebar-badge" id="sessionTotalBadge" style="display:none">0</span>
         </div>
         <div id="sessionList"></div>
-        <div class="obs-sidebar-empty" id="sessionListEmpty" style="display:none">暂无会话</div>
+        <div class="obs-sidebar-empty" id="sessionListEmpty" style="display:none">
+          暂无会话。跑一轮对话后，链路会出现在这里。
+        </div>
         <div class="obs-pagination" id="sessionPagination"></div>
-      </div>
-      <!-- 右侧：日志详情 -->
+      </aside>
       <div class="obs-trace-detail">
         <div class="obs-detail-placeholder" id="tracePlaceholder">
-          ← 请从左侧选择一个会话查看日志
+          从左侧选择会话，查看逐步执行记录
         </div>
         <div id="traceContent"></div>
-        <div class="obs-empty" id="traceEmpty" style="display:none">该会话暂无日志数据</div>
+        <div class="obs-empty" id="traceEmpty" style="display:none">该会话暂无链路数据</div>
         <div class="obs-error" id="traceError" style="display:none"></div>
       </div>
     </div>
   </div>
 
-  <!-- Tab 2: Token 分析 -->
-  <div class="obs-tab-panel" id="tab-tokens">
+  <!-- Tab 2: Token -->
+  <div class="obs-tab-panel" id="tab-tokens" role="tabpanel">
     <div class="obs-summary-cards" id="tokenSummary">
       <div class="obs-stat-card"><div class="obs-stat-val" id="sumSessions">-</div><div class="obs-stat-label">会话数</div></div>
-      <div class="obs-stat-card"><div class="obs-stat-val" id="sumInputTokens">-</div><div class="obs-stat-label">总输入 Token</div></div>
-      <div class="obs-stat-card"><div class="obs-stat-val" id="sumOutputTokens">-</div><div class="obs-stat-label">总输出 Token</div></div>
-      <div class="obs-stat-card"><div class="obs-stat-val" id="sumCost">-</div><div class="obs-stat-label">总费用 (USD)</div></div>
-      <div class="obs-stat-card"><div class="obs-stat-val" id="sumAvgTokens">-</div><div class="obs-stat-label">平均 Token/任务</div></div>
+      <div class="obs-stat-card"><div class="obs-stat-val" id="sumInputTokens">-</div><div class="obs-stat-label">输入 Token</div></div>
+      <div class="obs-stat-card"><div class="obs-stat-val" id="sumOutputTokens">-</div><div class="obs-stat-label">输出 Token</div></div>
+      <div class="obs-stat-card"><div class="obs-stat-val" id="sumCacheRead">-</div><div class="obs-stat-label">Cache 读取</div></div>
+      <div class="obs-stat-card"><div class="obs-stat-val" id="sumCost">-</div><div class="obs-stat-label">总费用</div></div>
+      <div class="obs-stat-card"><div class="obs-stat-val" id="sumAvgTokens">-</div><div class="obs-stat-label">平均 Token / 任务</div></div>
     </div>
 
     <div class="obs-card">
@@ -64,7 +79,17 @@
         <table class="obs-table" id="sessionTable">
           <thead>
             <tr>
-              <th>会话 ID</th><th>Agent</th><th>任务数</th><th style="text-align:right">输入 Token</th><th style="text-align:right">输出 Token</th><th style="text-align:right">费用 USD</th><th>时间范围</th><th>模型</th>
+              <th>会话</th>
+              <th>Agent</th>
+              <th>任务数</th>
+              <th class="num">输入</th>
+              <th class="num">输出</th>
+              <th class="num">Cache 读</th>
+              <th class="num">Cache 写</th>
+              <th class="num">命中率</th>
+              <th class="num">费用</th>
+              <th>时间范围</th>
+              <th>模型</th>
             </tr>
           </thead>
           <tbody></tbody>
@@ -75,38 +100,62 @@
     <div class="obs-comparison" id="comparisonSection">
       <h3>会话对比</h3>
       <div class="obs-cmp-selects">
-        <select id="compareSessionA"><option value="">-- 选择会话 A --</option></select>
-        <span class="obs-cmp-vs">VS</span>
-        <select id="compareSessionB"><option value="">-- 选择会话 B --</option></select>
+        <select id="compareSessionA"><option value="">选择会话 A</option></select>
+        <span class="obs-cmp-vs">对比</span>
+        <select id="compareSessionB"><option value="">选择会话 B</option></select>
       </div>
       <div id="comparisonResult"></div>
     </div>
 
-    <div class="obs-empty" id="tokenEmpty" style="display:none">暂无成本数据</div>
+    <div class="obs-empty" id="tokenEmpty" style="display:none">暂无 Token 数据。产生费用后会显示在这里。</div>
     <div class="obs-error" id="tokenError" style="display:none"></div>
   </div>
 
-  <!-- Tab 3: 成本日志 -->
-  <div class="obs-tab-panel" id="tab-cost">
+  <!-- Tab 3: 费用明细 -->
+  <div class="obs-tab-panel" id="tab-cost" role="tabpanel">
     <div class="obs-card">
-      <h3>成本日志（cost_log）</h3>
-      <div class="obs-table-wrap">
+      <h3>费用明细</h3>
+      <div class="obs-table-wrap obs-table-wrap-tall">
         <table class="obs-table" id="costTable">
           <thead>
             <tr>
-              <th>时间</th><th>session_id</th><th>agent</th><th>task_id</th><th>model</th>
-              <th style="text-align:right">input_tokens</th><th style="text-align:right">output_tokens</th><th style="text-align:right">cost_usd</th>
+              <th>时间</th>
+              <th>会话</th>
+              <th>Agent</th>
+              <th>任务</th>
+              <th>模型</th>
+              <th class="num">输入</th>
+              <th class="num">输出</th>
+              <th class="num">Cache 读</th>
+              <th class="num">Cache 写</th>
+              <th class="num">命中率</th>
+              <th class="num">费用</th>
             </tr>
           </thead>
           <tbody></tbody>
         </table>
       </div>
     </div>
-    <div class="obs-empty" id="costEmpty" style="display:none">暂无成本日志数据</div>
+    <div class="obs-empty" id="costEmpty" style="display:none">暂无费用记录</div>
     <div class="obs-error" id="costError" style="display:none"></div>
   </div>
 
 </div>
+
+<dialog id="cleanupDialog" class="obs-dialog">
+  <form method="dialog" class="obs-dialog-body">
+    <h2 class="obs-dialog-title">清理旧数据</h2>
+    <p class="obs-dialog-text">将删除超过保留期的记录，此操作不可恢复。</p>
+    <ul class="obs-dialog-list">
+      <li>链路日志保留 <strong>30</strong> 天</li>
+      <li>费用记录保留 <strong>90</strong> 天</li>
+    </ul>
+    <div class="obs-dialog-actions">
+      <button type="submit" value="cancel" class="obs-btn obs-btn-ghost">取消</button>
+      <button type="submit" value="confirm" class="obs-btn obs-btn-danger" id="btnCleanupConfirm">确认清理</button>
+    </div>
+  </form>
+</dialog>
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/observability.js"></script>

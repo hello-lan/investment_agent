@@ -64,8 +64,13 @@ class ContextManager:
     async def prepare(
         self, system_prompt: str, tools: list[dict],
         messages: list[dict],
+        risk_levels: dict[str, int] | None = None,
     ) -> ContextResult:
-        """处理上下文预算，返回可直接供 engine.run() 使用的 ContextResult。"""
+        """处理上下文预算，返回可直接供 engine.run() 使用的 ContextResult。
+
+        risk_levels: 工具名 → 风险等级（L0 只读 … L4 高危）。预算不足时按等级
+        升序保留，优先保住只读工具。缺省视为全部 L0。
+        """
         warnings: list[str] = []
 
         # 1. system prompt budget
@@ -74,7 +79,7 @@ class ContextManager:
             warnings.append(sys_warn)
 
         # 2. tools budget
-        kept_tools, tools_tokens, tools_warn = self._fit_tools(tools)
+        kept_tools, tools_tokens, tools_warn = self._fit_tools(tools, risk_levels)
         if tools_warn:
             warnings.append(tools_warn)
 
@@ -126,12 +131,18 @@ class ContextManager:
         trimmed = self._trim_system(prompt, self.system_max)
         return trimmed, count_system_tokens(trimmed), "system_prompt_trimmed"
 
-    def _fit_tools(self, tools: list[dict]) -> tuple[list[dict], int, str | None]:
+    def _fit_tools(
+        self, tools: list[dict], risk_levels: dict[str, int] | None = None,
+    ) -> tuple[list[dict], int, str | None]:
         tokens = count_tool_tokens(tools)
         if tokens <= self.tools_max:
             return list(tools), tokens, None
-        # 按风险等级升序，L0 只读工具优先保留，高风险的先剔除
-        sorted_tools = sorted(tools, key=lambda t: t.get("risk_level", 0))
+        # 按风险等级升序，L0 只读工具优先保留，高风险的先剔除。
+        # 等级由引擎在 register_tool 时记录（schema 本身不含 risk_level）。
+        levels = risk_levels or {}
+        sorted_tools = sorted(
+            tools, key=lambda t: levels.get(t.get("name", ""), 0),
+        )
         kept, total = [], 0
         for t in sorted_tools:
             tt = count_tool_tokens([t])
@@ -143,26 +154,97 @@ class ContextManager:
     def _fit_messages(self, messages: list[dict], budget: int) -> tuple[list[dict], int, str | None]:
         """从最新消息开始填充预算，优先保留最近的上下文。
 
-        逐条从最新向旧遍历：能放入的直接放入，放不下的文本消息尝试截断。
-        不因单条大消息丢弃后续的小消息（无 break）。
+        以完整回合为单位保留：assistant 的 tool_use 必须和随后的
+        tool_result 一起留下或一起丢掉，避免拆散工具协议。
         """
-        result = []
+        pinned: list[dict] = []
+        rest = messages
         total = 0
-        for msg in reversed(messages):
-            t = count_message_tokens(msg, self.provider_type)
-            if total + t <= budget:
-                result.insert(0, msg)
-                total += t
-            else:
-                content = msg.get("content", "")
-                if isinstance(content, str):
-                    trimmed = self._truncate_text(content, budget - total)
-                    if trimmed:
-                        result.insert(0, {"role": msg["role"], "content": trimmed})
-                        total += count_tokens(trimmed) + 4
+        if messages:
+            first_tokens = count_message_tokens(messages[0], self.provider_type)
+            if first_tokens <= budget:
+                pinned = [messages[0]]
+                rest = messages[1:]
+                total = first_tokens
+            elif isinstance(messages[0].get("content"), str):
+                trimmed_first = self._truncate_text(messages[0]["content"], budget)
+                if trimmed_first:
+                    pinned = [{"role": messages[0]["role"], "content": trimmed_first}]
+                    rest = messages[1:]
+                    total = count_message_tokens(pinned[0], self.provider_type)
 
-        warning = "messages_trimmed" if len(result) < len(messages) else None
+        groups = self._group_tool_turns(rest)
+        kept_groups: list[list[dict]] = []
+        trimmed = False
+        for group in reversed(groups):
+            group_tokens = sum(
+                count_message_tokens(m, self.provider_type) for m in group
+            )
+            if total + group_tokens <= budget:
+                kept_groups.append(group)
+                total += group_tokens
+                continue
+            fitted = self._truncate_group(group, budget - total)
+            if fitted:
+                kept_groups.append(fitted)
+                total += sum(
+                    count_message_tokens(m, self.provider_type) for m in fitted
+                )
+            trimmed = True
+            break
+
+        result: list[dict] = list(pinned)
+        for group in reversed(kept_groups):
+            result.extend(group)
+        if not result and messages:
+            result = [messages[-1]]
+            trimmed = True
+        warning = "messages_trimmed" if trimmed or len(result) < len(messages) else None
         return result, sum(count_message_tokens(m, self.provider_type) for m in result), warning
+
+    @staticmethod
+    def _group_tool_turns(messages: list[dict]) -> list[list[dict]]:
+        """把 tool_use 与紧随其后的 tool_result 绑成一组。"""
+        groups: list[list[dict]] = []
+        i = 0
+        while i < len(messages):
+            msg = messages[i]
+            group = [msg]
+            if (
+                msg.get("role") == "assistant"
+                and ContextManager._has_tool_use(msg)
+                and i + 1 < len(messages)
+                and messages[i + 1].get("role") == "user"
+            ):
+                group.append(messages[i + 1])
+                i += 2
+            else:
+                i += 1
+            groups.append(group)
+        return groups
+
+    @staticmethod
+    def _has_tool_use(msg: dict) -> bool:
+        content = msg.get("content")
+        if not isinstance(content, list):
+            return False
+        return any(
+            isinstance(block, dict) and block.get("type") == "tool_use"
+            for block in content
+        )
+
+    def _truncate_group(self, group: list[dict], remain: int) -> list[dict] | None:
+        """预算不够放下整组时，尽量截断文本；结构化回合整组丢弃。"""
+        if remain <= 16 or len(group) != 1:
+            return None
+        msg = group[0]
+        content = msg.get("content", "")
+        if not isinstance(content, str):
+            return None
+        trimmed = self._truncate_text(content, remain)
+        if not trimmed:
+            return None
+        return [{"role": msg["role"], "content": trimmed}]
 
     # ── Trimming helpers ────────────────────────────────────────────
 

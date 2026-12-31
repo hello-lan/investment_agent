@@ -9,10 +9,10 @@ from ...config import ROOT_DIR
 _READ_RESULT_SECTION = """### 读取结果说明
 - `read_file` / `list_files` / `search_text` 会先返回 `[result]` 元信息头，再给出正文
 - 如头部出现 `complete=false` 或 `has_more=true`，表示结果不完整，不能据此声称已覆盖全部内容
-- 继续读取时，优先使用头部提供的 `next_start_line` 或 `next_offset`"""
+- 继续读取时，优先使用头部提供的 `next_start_line`（`read_file`）或 `next_offset`（`list_files`）；`search_text` 命中超限时按提示收窄 `path` 或行区间重搜"""
 
 _DENY_COMMON = """- `investment_agent/` 项目源码
-- `extensions/` 中未启用的技能目录
+- `extensions/` 中未启用的技能目录（例外：任何技能 `references/*.md` 规则文件可只读）
 - `.git/`、`.claude/`、虚拟环境目录、数据库文件"""
 
 _FILE_SCOPE_PROMPT = """
@@ -86,6 +86,12 @@ class FileScopePolicy:
         self.data_root = self.project_root / "data"
         self.default_write_root = self.data_root / "tmp"
         self._skill_names: list[str] = list(skill_names or [])
+        # 共享规则目录：任何技能的 references/*.md 都是静态规则文档，对所有 Agent 只读放行
+        self._shared_reference_roots: list[Path] = [
+            path.resolve()
+            for path in (self.project_root / "extensions" / "skills").glob("*/references")
+            if path.is_dir()
+        ]
         self.workspace_root = self._resolve_within_data(workspace_root, default_to_tmp=False)
         self.workspace_root.mkdir(parents=True, exist_ok=True)
         self.default_write_root.mkdir(parents=True, exist_ok=True)
@@ -277,19 +283,30 @@ class FileScopePolicy:
             and parts[2] in self._skill_names
         )
 
+    def _is_shared_reference(self, path: Path) -> bool:
+        """任何技能的 references/*.md 规则文档：只读放行（不依赖技能是否启用）。"""
+        if path.suffix.lower() != ".md":
+            return False
+        resolved = path.resolve()
+        return any(root in resolved.parents for root in self._shared_reference_roots)
+
     def _reject_forbidden(self, path: Path) -> None:
         rel = self._to_rel(path)
         if rel == ".":
             return
         top = rel.split("/", 1)[0]
         if top in self._FORBIDDEN_TOP_DIRS:
-            if top == "extensions" and self._is_enabled_skill_path(rel):
+            if top == "extensions" and (
+                self._is_enabled_skill_path(rel) or self._is_shared_reference(path)
+            ):
                 return
             raise ValueError(f"禁止访问敏感目录: {rel}")
         if rel in self._FORBIDDEN_PATHS:
             raise ValueError(f"禁止访问敏感文件: {rel}")
 
     def _is_within_read_scope(self, path: Path) -> bool:
+        if self._is_shared_reference(path):
+            return True
         for target in self.read_targets:
             if path == target:
                 return True

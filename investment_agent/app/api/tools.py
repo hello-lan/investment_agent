@@ -48,6 +48,7 @@ def _instance_summary(instance: dict) -> dict:
         "auto_bound": False,
         "kind": "instance",
         "template": instance["template"],
+        "risk_level": 0,
     }
 
 

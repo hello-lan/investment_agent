@@ -59,6 +59,7 @@ function renderModelList() {
             ? ' · 缓存命中: ' + (m.currency === 'CNY' ? '¥' : '$') + m.cache_read_price + ' /M'
             : ''}
           ${m.enable_cache !== false ? ' · 🗜️缓存' : ''}
+          ${m.supports_thinking ? (m.enable_thinking !== false ? ' · 💭思考默认开' : ' · 💭思考默认关') : ''}
         </div>
       </div>
       <div class="model-actions">
@@ -131,12 +132,35 @@ function openModal(id) {
   document.getElementById('mCacheReadPrice').value = m?.cache_read_price != null ? m.cache_read_price : '';
   document.getElementById('mCacheCreationPrice').value = m?.cache_creation_price != null ? m.cache_creation_price : '';
   document.getElementById('mEnableCache').checked = m?.enable_cache !== false;  // 默认true
+  const supportsThinking = m
+    ? !!m.supports_thinking
+    : (document.getElementById('mType').value === 'deepseek');
+  document.getElementById('mSupportsThinking').checked = supportsThinking;
+  document.getElementById('mEnableThinking').checked = m?.enable_thinking !== false;
+  document.getElementById('mReasoningEffort').value = m?.reasoning_effort || '';
   var cur = m?.currency || 'CNY';
   document.querySelector('input[name=mCurrency][value=' + cur + ']').checked = true;
   toggleBaseUrl();
   toggleCacheTip();
   togglePricingFields();
+  toggleThinkingDefaults();
   document.getElementById('modalOverlay').classList.add('open');
+}
+
+function toggleThinkingDefaults() {
+  const supports = document.getElementById('mSupportsThinking').checked;
+  const defaults = document.getElementById('thinkingDefaults');
+  if (defaults) defaults.style.display = supports ? '' : 'none';
+}
+
+function onProviderTypeChange() {
+  // 新建模型时切换到 deepseek 建议默认勾选支持 Think Mode
+  const editId = document.getElementById('mEditId').value;
+  if (!editId && document.getElementById('mType').value === 'deepseek') {
+    document.getElementById('mSupportsThinking').checked = true;
+    document.getElementById('mEnableThinking').checked = true;
+  }
+  toggleThinkingDefaults();
 }
 
 function closeModal() {
@@ -167,6 +191,9 @@ async function saveModel() {
     cache_creation_price: cacheCreationPriceVal !== '' ? parseFloat(cacheCreationPriceVal) : null,
     enable_cache: document.getElementById('mEnableCache').checked,
     currency: document.querySelector('input[name=mCurrency]:checked').value,
+    supports_thinking: document.getElementById('mSupportsThinking').checked,
+    enable_thinking: document.getElementById('mEnableThinking').checked,
+    reasoning_effort: document.getElementById('mReasoningEffort').value || null,
   };
   if (!body.name || !body.model) { alert('请填写名称和模型名'); return; }
 

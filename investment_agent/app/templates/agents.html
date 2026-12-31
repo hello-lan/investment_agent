@@ -1,476 +1,333 @@
 {% extends "base.html" %}
-{% block title %}Agent — 投研 Agent{% endblock %}
+{% block title %}Agent 配置 — 投研 Agent{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="/static/css/settings.css">
-<style>
-.top-bar{display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;}
-.top-bar h2{font-size:18px;}
-.agent-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px;}
-.agent-card{background:#fff;border:1px solid #e0e0e0;border-radius:10px;padding:18px;}
-.agent-card h3{font-size:15px;margin-bottom:6px;}
-.agent-card .desc{font-size:13px;color:#666;margin-bottom:10px;min-height:36px;}
-.agent-card .meta{font-size:12px;color:#999;margin-bottom:12px;}
-.agent-card .actions{display:flex;gap:8px;}
-.agent-shortcut-tag{display:inline-block;font-size:10px;font-weight:600;color:#1a56db;background:#e8f0fe;border-radius:999px;padding:1px 7px;margin-left:6px;vertical-align:middle;}
-.btn-success{background:#e8f5e9;color:#2e7d32;border:none;padding:5px 12px;border-radius:6px;cursor:pointer;font-size:12px;}
-.form-section-title{font-size:14px;font-weight:600;color:#333;margin:18px 0 8px;padding-bottom:6px;border-bottom:1px solid #eee;}
-.skill-list{border:1px solid #ddd;border-radius:6px;background:#fafafa;max-height:260px;overflow-y:auto;}
-.skill-item{display:flex;align-items:center;padding:10px 12px;cursor:pointer;font-size:14px;border-bottom:1px solid #eee;user-select:none;transition:background 0.15s;}
-.skill-item:last-child{border-bottom:none;}
-.skill-item:hover{background:#f5f5f5;}
-.skill-item.selected{background:#e8f0fe;color:#1a1a2e;}
-.skill-item.selected:hover{background:#d8e4fc;}
-.skill-mark{width:20px;flex-shrink:0;font-size:13px;color:#1a56db;text-align:center;}
-.skill-item:not(.selected) .skill-mark{visibility:hidden;}
-.skill-item-text{display:flex;flex-direction:column;gap:2px;min-width:0;}
-.skill-type-tag{display:inline-block;font-size:10px;font-weight:600;padding:1px 5px;border-radius:3px;margin-right:4px;vertical-align:middle;}
-.skill-type-tag.orch{background:#f6ffed;color:#52c41a;border:1px solid #b7eb8f;}
-.skill-type-tag.builtin{background:#eef1f6;color:#5b6472;border:none;border-radius:999px;padding:1px 7px;font-weight:500;letter-spacing:0.02em;}
-.skill-deps{font-size:11px;color:#999;display:block;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.tabs{display:flex;gap:0;border-bottom:1px solid #ddd;margin-bottom:0;}
-.tab-btn{padding:8px 16px;border:none;background:none;font-size:13px;color:#888;cursor:pointer;border-bottom:2px solid transparent;transition:color 0.15s,border-color 0.15s,background 0.15s;}
-.tab-btn:hover{color:#333;}
-.tab-btn.active{color:#1a1a2e;border-bottom-color:#1a1a2e;font-weight:600;}
-.tab-panel{display:none;}
-.tab-panel.active{display:block;}
-.skill-item.disabled{background:#f5f5f5;color:#aaa;cursor:not-allowed;}
-.skill-item.disabled .skill-mark{color:#ccc;}
-
-/* 配置分组 */
-.config-group{margin:20px 0;border:1px solid #eee;border-radius:8px;overflow:hidden;}
-.config-group-header{display:flex;align-items:center;gap:8px;padding:12px 16px;background:#fafafa;border-bottom:1px solid #eee;}
-.config-group-header .group-num{width:24px;height:24px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;color:#fff;flex-shrink:0;}
-.config-group-header .group-title{font-size:13px;font-weight:600;color:#1a1a2e;}
-.config-group-body{padding:14px 16px;}
-.config-group-desc{font-size:12px;color:#888;margin-bottom:12px;line-height:1.6;padding:6px 10px;background:#fafafa;border-radius:6px;}
-.config-sub-block{margin-bottom:12px;padding:10px 12px;border-radius:6px;border-left:3px solid #ddd;}
-.config-sub-block:last-child{margin-bottom:0;}
-.config-sub-block.csb-compress{border-left-color:#7c3aed;background:#faf7ff;}
-.config-sub-block.csb-boundary{border-left-color:#7c3aed;background:#faf7ff;}
-.config-sub-block.csb-safety{border-left-color:#7c3aed;background:#faf7ff;}
-.config-sub-block .sub-title{font-size:12px;font-weight:600;margin-bottom:8px;}
-.csb-compress .sub-title,.csb-boundary .sub-title,.csb-safety .sub-title{color:#7c3aed;}
-.form-row-2col{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
-@media (max-width:480px){.form-row-2col{grid-template-columns:1fr;}}
-.ctx-tab-btn.active{color:#fff;background:#e65100;border-radius:6px 6px 0 0;border-bottom-color:#e65100;}
-.ctx-tab-panel{display:none;}
-.ctx-tab-panel.active{display:block;}
-.toggle-label{display:flex;align-items:center;justify-content:space-between;gap:12px;font-weight:500;cursor:pointer;}
-.switch-text{display:flex;flex-direction:column;gap:2px;}
-.switch-text-main{display:flex;align-items:center;gap:6px;white-space:nowrap;}
-.help-icon{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border-radius:50%;border:1px solid #b9c0cb;color:#8b93a1;font-size:10px;font-weight:700;line-height:1;cursor:help;flex-shrink:0;user-select:none;transition:color 0.15s,border-color 0.15s,background 0.15s;}
-.help-icon:hover{color:#7c3aed;border-color:#7c3aed;background:#f6f2ff;}
-.switch-control{position:relative;display:inline-flex;width:46px;height:26px;flex-shrink:0;}
-.switch-control input{position:absolute;opacity:0;pointer-events:none;}
-.switch-slider{position:absolute;inset:0;border-radius:999px;background:#d0d5dd;transition:background 0.2s ease;box-shadow:inset 0 0 0 1px rgba(0,0,0,.06);}
-.switch-slider::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.2);transition:transform 0.2s ease;}
-.switch-control input:checked + .switch-slider{background:#7c3aed;}
-.switch-control input:checked + .switch-slider::after{transform:translateX(20px);}
-.composer-line{display:flex;align-items:center;gap:16px;flex-wrap:wrap;}
-.form-row .composer-toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:1 1 300px;min-width:0;margin-bottom:0;cursor:pointer;}
-.composer-sort{display:flex;align-items:center;gap:8px;flex:0 0 auto;}
-.form-row .composer-sort label{margin-bottom:0;white-space:nowrap;font-size:12px;color:#888;font-weight:400;}
-.form-row .composer-sort input{width:84px;padding:6px 8px;font-size:13px;text-align:center;}
-.hidden{display:none !important;}
-.page-tabs{display:flex;gap:0;border-bottom:1px solid #ddd;margin-bottom:16px;}
-.page-tab{padding:10px 18px;border:none;background:none;font-size:14px;color:#888;cursor:pointer;border-bottom:2px solid transparent;}
-.page-tab:hover{color:#333;}
-.page-tab.active{color:#1a1a2e;border-bottom-color:#1a1a2e;font-weight:600;}
-.page-panel{display:none;}
-.page-panel.active{display:block;}
-
-/* Subagent 紧凑列表 */
-.sa-list{display:flex;flex-direction:column;gap:8px;}
-.sa-row{display:grid;grid-template-columns:1fr auto;gap:12px;align-items:center;background:#fff;border:1px solid #e5e5e5;border-radius:8px;padding:10px 14px;}
-.sa-row:hover{border-color:#cfd8e3;background:#fafbfd;}
-.sa-row-main{min-width:0;}
-.sa-row-title{font-size:14px;font-weight:600;color:#1a1a2e;margin:0 0 2px;}
-.sa-row-desc{font-size:12px;color:#666;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:0 0 4px;}
-.sa-row-meta{font-size:11px;color:#999;display:flex;flex-wrap:wrap;gap:8px;}
-.sa-row-meta code{font-size:11px;background:#f3f4f6;padding:1px 5px;border-radius:3px;color:#555;}
-.sa-row .actions{display:flex;gap:6px;flex-shrink:0;}
-.btn-ghost{background:#f5f5f5;color:#444;border:none;padding:5px 10px;border-radius:6px;cursor:pointer;font-size:12px;}
-.btn-ghost:hover{background:#eee;}
-
-/* Subagent modal 紧凑 */
-.sa-modal{width:640px;max-height:90vh;display:flex;flex-direction:column;}
-.sa-modal .modal-title{display:flex;align-items:center;justify-content:space-between;gap:12px;}
-.sa-view-tabs{display:inline-flex;border:1px solid #ddd;border-radius:6px;overflow:hidden;}
-.sa-view-tab{border:none;background:#fff;padding:5px 12px;font-size:12px;color:#888;cursor:pointer;}
-.sa-view-tab.active{background:#1a1a2e;color:#fff;}
-.sa-modal-body{overflow-y:auto;flex:1;padding-right:2px;}
-.sa-modal .form-row{margin-bottom:10px;}
-.sa-modal .form-row label{font-size:12px;margin-bottom:4px;}
-.sa-modal .hint{font-size:11px;margin-top:3px;}
-.sa-modal .skill-list{max-height:180px;}
-.sa-modal .config-group{margin:12px 0;}
-.sa-modal .config-group-header{padding:8px 12px;}
-.sa-modal .config-group-body{padding:10px 12px;}
-.sa-compact-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
-@media (max-width:520px){.sa-compact-grid{grid-template-columns:1fr;}}
-.sa-md-editor{width:100%;min-height:420px;border:1px solid #ddd;border-radius:6px;padding:12px;font-size:12.5px;line-height:1.55;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;outline:none;resize:vertical;background:#fafafa;color:#222;box-sizing:border-box;}
-.sa-md-hint{font-size:11px;color:#888;margin:0 0 8px;line-height:1.5;}
-.sa-panel{display:none;}
-.sa-panel.active{display:block;}
-
-/* 字段可见性徽章 */
-.vis-badge{display:inline-block;font-size:10px;font-weight:600;line-height:1.6;border-radius:999px;padding:0 7px;margin-left:6px;vertical-align:middle;white-space:nowrap;}
-.vis-ui{background:#f3f4f6;color:#6b7280;}
-.vis-caller{background:#e8f0fe;color:#1a56db;}
-.vis-self{background:#f6ffed;color:#389e0d;}
-
-.agent-card-head{display:flex;align-items:center;gap:10px;margin-bottom:6px;}
-.agent-card-head h3{margin-bottom:0;}
-.agent-card-avatar{width:36px;height:36px;border-radius:50%;object-fit:cover;background:#f3f4f6;flex-shrink:0;border:1px solid #eee;}
-.avatar-editor{display:flex;align-items:center;gap:14px;}
-.avatar-preview{width:64px;height:64px;border-radius:50%;object-fit:cover;background:#f3f4f6;border:1px solid #e5e5e5;flex-shrink:0;}
-.avatar-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;}
-.avatar-actions .hint{flex-basis:100%;margin-top:0;}
-.sa-row-head{display:flex;align-items:center;gap:8px;min-width:0;}
-.sa-row-avatar{width:30px;height:30px;border-radius:50%;object-fit:cover;background:#f3f4f6;border:1px solid #eee;flex-shrink:0;}
-
-/* 群聊成员：缺描述 */
-.member-warning{display:flex;align-items:flex-start;gap:8px;margin-bottom:8px;padding:8px 10px;border:1px solid #ffc9c0;border-radius:6px;background:#fff4f2;color:#b3261e;font-size:12px;line-height:1.6;}
-.member-warning .member-warning-text{flex:1;min-width:0;}
-.member-warning b{font-weight:600;}
-.member-warning-close{border:none;background:none;color:#b3261e;font-size:16px;line-height:1;padding:0 2px;cursor:pointer;opacity:.65;flex-shrink:0;}
-.member-warning-close:hover{opacity:1;}
-.member-desc-tag{display:inline-block;font-size:10px;font-weight:600;color:#b3261e;background:#fdecea;border-radius:999px;padding:1px 7px;margin-left:6px;vertical-align:middle;}
-.member-desc-warn{color:#b3261e;}
-.skill-item.missing-desc{background:#fffbfa;}
-.skill-item.missing-desc:not(.selected){cursor:not-allowed;}
-.skill-item.missing-desc:hover{background:#fdf3f1;}
-.skill-item.member-flash{animation:memberMissingFlash .7s ease;}
-@keyframes memberMissingFlash{0%,100%{background:#fffbfa;box-shadow:none;}25%,60%{background:#fdecea;box-shadow:inset 0 0 0 1px #f3b3ac;}}
-</style>
+<link rel="stylesheet" href="/static/css/agents.css">
 {% endblock %}
 {% block content %}
 <div class="container">
   <div class="page-tabs">
-    <button class="page-tab active" data-page="agents" onclick="switchPage('agents')">主 Agent</button>
-    <button class="page-tab" data-page="subagents" onclick="switchPage('subagents')">Subagent 定义</button>
+    <button class="page-tab active" data-page="agents" onclick="switchPage('agents')">Agent</button>
+    <button class="page-tab" data-page="subagents" onclick="switchPage('subagents')">Subagent</button>
     <button class="page-tab" data-page="groups" onclick="switchPage('groups')">群聊</button>
   </div>
 
   <div class="page-panel active" id="pageAgents">
     <div class="top-bar">
-      <h2>Agent 配置</h2>
+      <h2>Agent</h2>
       <button class="btn btn-primary" onclick="openModal()">+ 新建 Agent</button>
     </div>
-    <div class="agent-grid" id="agentGrid">
-      <div class="empty">暂无 Agent，点击右上角新建</div>
+    <div class="sa-list" id="agentGrid">
+      <div class="empty">加载中…</div>
     </div>
   </div>
 
   <div class="page-panel" id="pageSubagents">
     <div class="top-bar">
-      <h2>Subagent 定义</h2>
+      <h2>Subagent</h2>
       <button class="btn btn-primary" onclick="openSubagentModal()">+ 新建 Subagent</button>
     </div>
     <div class="sa-list" id="subagentGrid">
-      <div class="empty">暂无 Subagent，点击右上角新建</div>
+      <div class="empty">加载中…</div>
     </div>
   </div>
 
   <div class="page-panel" id="pageGroups">
     <div class="top-bar">
-      <h2>群聊（多 Agent）</h2>
+      <h2>群聊</h2>
       <button class="btn btn-primary" onclick="openGroupModal()">+ 新建群聊</button>
     </div>
     <div class="sa-list" id="groupGrid">
-      <div class="empty">暂无群聊，点击右上角新建</div>
+      <div class="empty">加载中…</div>
     </div>
   </div>
 </div>
 
 <div class="modal-overlay" id="modalOverlay">
-  <div class="modal" style="width:600px;">
+  <div class="modal agent-modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div class="modal-title" id="modalTitle">新建 Agent</div>
     <input type="hidden" id="agentId">
 
-    <!-- ===== 1. 身份与指令 ===== -->
-    <div class="config-group">
-      <div class="config-group-header">
-        <span class="group-num" style="background:#1a73e8;">1</span>
-        <span class="group-title">身份与指令</span>
+    <div class="agent-modal-body">
+      <!-- ===== 1. 身份与指令 ===== -->
+      <div class="config-group">
+        <div class="config-group-header">
+          <span class="group-num">1</span>
+          <span class="group-title">身份与指令</span>
+        </div>
+        <div class="config-group-body">
+          <div class="form-row">
+            <label>头像</label>
+            <div class="avatar-editor">
+              <img id="agentAvatarPreview" class="avatar-preview" alt="" src="/static/img/avatar-agent.svg">
+              <div class="avatar-actions">
+                <input type="file" id="agentAvatarInput" accept="image/png,image/jpeg,image/webp,image/gif" hidden onchange="onAvatarSelected(event)">
+                <button type="button" class="btn-ghost" onclick="pickAvatar()">上传头像</button>
+                <button type="button" class="btn-ghost" onclick="resetAvatar()">使用默认</button>
+                <div class="hint">可选。PNG / JPEG / WebP / GIF，最大 2MB。</div>
+              </div>
+            </div>
+          </div>
+          <div class="form-row" id="agentNameRow">
+            <label>名称 *</label>
+            <input type="text" id="agentName" placeholder="如：A股基本面分析师" autocomplete="off">
+            <div class="form-error hidden" id="agentNameError">请输入名称</div>
+          </div>
+          <div class="form-row">
+            <label>描述<span class="vis-badge vis-ui">界面可见</span><span class="vis-badge vis-caller">群聊主持人可见</span></label>
+            <textarea id="agentDesc" class="form-textarea" rows="3" placeholder="做什么、什么问题找我、不做什么。例：A股消费行业财报与估值分析"></textarea>
+            <div class="hint">对外名片。单聊时本 Agent 看不到；加入群聊后，主持人靠它派发任务。</div>
+          </div>
+          <div class="form-row">
+            <label>系统提示词<span class="vis-badge vis-self">仅本 Agent 可见</span></label>
+            <textarea id="agentPrompt" class="form-textarea" rows="6" placeholder="定义角色、能力和行为规范…"></textarea>
+            <div class="hint">对内指令。引擎还会自动追加项目路径、文件边界、已挂载 Subagent 与技能目录。</div>
+          </div>
+        </div>
       </div>
-      <div class="config-group-body">
-        <div class="form-row">
-          <label>头像</label>
-          <div class="avatar-editor">
-            <img id="agentAvatarPreview" class="avatar-preview" alt="" src="/static/img/avatar-agent.svg">
-            <div class="avatar-actions">
-              <input type="file" id="agentAvatarInput" accept="image/png,image/jpeg,image/webp,image/gif" hidden onchange="onAvatarSelected(event)">
-              <button type="button" class="btn-ghost" onclick="pickAvatar()">上传头像</button>
-              <button type="button" class="btn-ghost" onclick="resetAvatar()">使用默认</button>
-              <div class="hint">可选。支持 PNG、JPEG、WebP、GIF，最大 2MB。未上传时使用默认头像。</div>
+
+      <!-- ===== 2. 展示 ===== -->
+      <div class="config-group">
+        <div class="config-group-header">
+          <span class="group-num">2</span>
+          <span class="group-title">展示</span>
+        </div>
+        <div class="config-group-body">
+          <div class="form-row composer-line">
+            <label class="toggle-label composer-toggle">
+              <span class="switch-text">
+                <span class="switch-text-main">显示在聊天快捷栏<span class="help-icon" title="开启后会出现在聊天输入框上方，点击即可切换。" onclick="event.preventDefault();event.stopPropagation();">?</span></span>
+              </span>
+              <span class="switch-control">
+                <input type="checkbox" id="agentShowInComposer" onchange="toggleComposerSort()">
+                <span class="switch-slider"></span>
+              </span>
+            </label>
+            <div class="composer-sort hidden" id="agentComposerSortRow">
+              <label>排序</label>
+              <input type="number" id="agentComposerSort" value="0" step="1" title="数字越小越靠前，相同则按创建时间">
             </div>
           </div>
         </div>
-        <div class="form-row">
-          <label>名称 *</label>
-          <input type="text" id="agentName" placeholder="如：A股基本面分析师">
-        </div>
-        <div class="form-row">
-          <label>描述<span class="vis-badge vis-ui">界面可见</span><span class="vis-badge vis-caller">群聊主持人可见</span></label>
-          <textarea id="agentDesc" rows="3" style="width:100%;border:1px solid #ddd;border-radius:6px;padding:9px 12px;font-size:14px;outline:none;font-family:inherit;resize:vertical;" placeholder="我做什么 + 什么问题该找我 + 我不做什么。例：A股消费行业财报与估值分析，擅长毛利率、现金流、同业对比"></textarea>
-          <div class="hint">对外名片：单聊时本 Agent 自己看不到这句话；把它加入群聊后，主持人才会读它并据此派发。</div>
-        </div>
-        <div class="form-row">
-          <label>系统提示词<span class="vis-badge vis-self">仅本 Agent 可见</span></label>
-          <textarea id="agentPrompt" rows="6" style="width:100%;border:1px solid #ddd;border-radius:6px;padding:9px 12px;font-size:14px;outline:none;font-family:inherit;resize:vertical;" placeholder="定义 Agent 的角色、能力和行为规范..."></textarea>
-          <div class="hint">对内指令：作为 system 消息发给本 Agent。引擎还会在其后自动追加项目路径、文件访问边界、已挂载 Subagent 与可用技能目录。</div>
-        </div>
       </div>
-    </div>
 
-    <!-- ===== 2. 展示 ===== -->
-    <div class="config-group">
-      <div class="config-group-header">
-        <span class="group-num" style="background:#607d8b;">2</span>
-        <span class="group-title">展示</span>
-      </div>
-      <div class="config-group-body">
-        <div class="form-row composer-line">
-          <label class="toggle-label composer-toggle">
-            <span class="switch-text">
-              <span class="switch-text-main">显示在聊天快捷栏<span class="help-icon" title="开启后，该 Agent 会出现在聊天输入框上方，点击即可切换。" onclick="event.preventDefault();event.stopPropagation();">?</span></span>
-            </span>
-            <span class="switch-control">
-              <input type="checkbox" id="agentShowInComposer" onchange="toggleComposerSort()">
-              <span class="switch-slider"></span>
-            </span>
-          </label>
-          <div class="composer-sort hidden" id="agentComposerSortRow">
-            <label>排序</label>
-            <input type="number" id="agentComposerSort" value="0" step="1" title="数字小的排在前面，相同则按创建时间">
-          </div>
+      <!-- ===== 3. 运行参数 ===== -->
+      <div class="config-group">
+        <div class="config-group-header">
+          <span class="group-num">3</span>
+          <span class="group-title">模型与输出</span>
         </div>
-      </div>
-    </div>
-
-    <!-- ===== 3. 运行参数 ===== -->
-    <div class="config-group">
-      <div class="config-group-header">
-        <span class="group-num" style="background:#ea4335;">3</span>
-        <span class="group-title">运行参数</span>
-      </div>
-      <div class="config-group-body">
-        <div class="form-row">
-          <label>模型</label>
-          <select id="agentModel"></select>
-          <div class="hint">在<a href="/model" style="color:#1a1a2e">模型</a>管理可用模型</div>
-        </div>
-        <div class="form-row-2col">
+        <div class="config-group-body">
           <div class="form-row">
-            <label>Temperature</label>
-            <input type="number" id="agentTemp" value="0.7" min="0" max="1" step="0.1">
+            <label>模型</label>
+            <select id="agentModel"></select>
+            <div class="hint">在 <a href="/model" style="color:#1a1a2e">模型</a> 页管理可用模型</div>
           </div>
-          <div class="form-row">
-            <label>单轮输出上限</label>
-            <input type="number" id="agentMaxSingleTurnOutputTokens" value="4096" min="512" max="32000" step="512">
-            <div class="hint">max_single_turn_output_tokens：每一轮 LLM 回复的最大输出 token；过小会截断续写</div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- ===== 4. Skill / 工具 / Subagent ===== -->
-    <div class="config-group">
-      <div class="config-group-header">
-        <span class="group-num" style="background:#34a853;">4</span>
-        <span class="group-title">Skill / 工具 / Subagent</span>
-      </div>
-      <div class="config-group-body">
-        <div class="form-row">
-          <label>挂载能力</label>
-          <div class="tabs">
-            <button class="tab-btn active" data-tab="skills" onclick="switchTab('skills')">Skill</button>
-            <button class="tab-btn" data-tab="tools" onclick="switchTab('tools')">工具</button>
-            <button class="tab-btn" data-tab="subagents" onclick="switchTab('subagents')">Subagent</button>
-          </div>
-          <div id="agentSkills" class="skill-list tab-panel active"></div>
-          <div id="agentTools" class="skill-list tab-panel"></div>
-          <div id="agentSubagents" class="skill-list tab-panel"></div>
-          <div class="hint">文件类工具默认勾选，可以手动取消。`run_command` 需手动勾选。勾选的 Subagent 会以独立工具形式暴露给主模型（name/description 用于命中），执行时隔离上下文，仅返回摘要。</div>
-        </div>
-      </div>
-    </div>
-
-    <!-- ===== 5. Loop 类型 ===== -->
-    <div class="config-group">
-      <div class="config-group-header">
-        <span class="group-num" style="background:#9c27b0;">5</span>
-        <span class="group-title">Loop 类型</span>
-      </div>
-      <div class="config-group-body">
-        <div class="config-group-desc">选择 Agent 的执行循环模式。该配置只决定推理节奏，规划在聊天窗口切换。</div>
-        <div class="form-row">
-          <label>Loop 类型</label>
-          <select id="agentLoopMode">
-            <option value="dual_loop">双循环（快循环 + 慢思考）</option>
-            <option value="react">ReAct（普通单循环）</option>
-          </select>
-          <div class="hint">双循环适合复杂任务纠偏；ReAct 适合轻量工具推理。规划在聊天窗口切换，不属于循环类型。</div>
-        </div>
-      </div>
-    </div>
-
-    <!-- ===== 6. 上下文管理 ===== -->
-    <div class="config-group">
-      <div class="config-group-header">
-        <span class="group-num" style="background:#e65100;">6</span>
-        <span class="group-title">上下文管理</span>
-      </div>
-      <div class="config-group-body">
-        <div class="tabs">
-          <button class="tab-btn ctx-tab-btn active" data-ctx-tab="preflight" onclick="switchCtxTab('preflight')">运行前</button>
-          <button class="tab-btn ctx-tab-btn" data-ctx-tab="runtime" onclick="switchCtxTab('runtime')">运行时</button>
-        </div>
-
-        <!-- 运行前 tab -->
-        <div class="ctx-tab-panel active" data-ctx-tab="preflight" style="padding-top:12px;">
-          <div class="config-group-desc">在每轮对话<b>开始前</b>，对系统提示词和历史消息做预算规划，防止超出模型上下文窗口。</div>
-
-          <div class="form-row">
-            <label>系统提示词预算 (tokens)</label>
-            <input type="number" id="agentCtxSystemBudget" min="4000" max="100000" step="1000" placeholder="留空=默认 40000">
-            <div class="hint">包含技能正文的系统提示词最大 token 数，超出时按比例压缩技能正文</div>
-          </div>
-        </div>
-
-        <!-- 运行时 tab -->
-        <div class="ctx-tab-panel" data-ctx-tab="runtime" style="padding-top:12px;">
-          <div class="config-group-desc">在对话<b>进行中</b>控制 Agent 行为：压缩旧消息释放空间、限制步数和 token 防止失控、慢思考定期纠偏。</div>
-
-          <div class="config-sub-block csb-compress">
-            <div class="sub-title">上下文压缩</div>
+          <div class="form-row-2col">
             <div class="form-row">
-              <label class="toggle-label">
-                <span class="switch-text">启用运行时上下文压缩</span>
-                <span class="switch-control">
-                  <input type="checkbox" id="agentRuntimeCompressionEnabled">
-                  <span class="switch-slider"></span>
-                </span>
-              </label>
-              <div class="hint">关闭后，不再进行运行时上下文裁剪，也不会触发 tool_result 卸载。</div>
+              <label>Temperature</label>
+              <input type="number" id="agentTemp" value="0.7" min="0" max="1" step="0.1">
             </div>
-            <div id="runtimeCompressionFields">
-              <div class="form-row">
-                <label>Token 安全阈值</label>
-                <input type="number" id="agentTrimTokenThreshold" min="0" max="200000" step="5000" placeholder="留空=使用全局默认 90000">
-                <div class="hint">单次 LLM 调用的 input_tokens 超过此值时自动触发压缩。设为 0 则禁用压缩与卸载，建议值 70000-100000（DeepSeek 128K 上下文的 ~55%-78%）</div>
-              </div>
-              <div id="offloadOptions">
-                <div class="form-row">
-                  <label>卸载阈值 (字符)</label>
-                  <input type="number" id="agentOffloadThreshold" min="500" max="20000" step="500" placeholder="留空=默认 800">
-                  <div class="hint">tool_result 超过此字符数时卸载到临时文件，替换为摘要占位符</div>
-                </div>
-                <div class="form-row">
-                  <label>摘要策略</label>
-                  <select id="agentOffloadStrategy">
-                    <option value="truncate">截断（取前N字符，零成本）</option>
-                    <option value="local">抽取式（通用打分）</option>
-                  </select>
-                  <div class="hint">卸载时如何生成摘要：截断最快、抽取式信息密度更高</div>
-                </div>
-                <div class="form-row">
-                  <label>摘要字符数</label>
-                  <input type="number" id="agentOffloadSummaryChars" min="50" max="1000" step="50" placeholder="留空=默认 200">
-                  <div class="hint">摘要最大字符数，越大保留信息越多但占用上下文越大</div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="config-sub-block csb-boundary">
-            <div class="sub-title">执行边界</div>
-            <div class="form-row-2col">
-              <div class="form-row">
-                <label>最大步数</label>
-                <div class="range-row"><input type="range" id="agentMaxSteps" min="5" max="100" step="5" oninput="document.getElementById('agentMaxStepsVal').textContent=this.value"><span class="range-val" id="agentMaxStepsVal">30</span></div>
-                <div class="hint">留空=默认 30</div>
-              </div>
-              <div class="form-row">
-                <label>Token 预算</label>
-                <input type="number" id="agentTokenBudget" min="10000" max="500000" step="10000" placeholder="留空=默认 100000">
-              </div>
-            </div>
-          </div>
-
-          <div class="config-sub-block csb-safety">
-            <div class="sub-title">安全策略</div>
-            <div class="form-row-2col">
-              <div class="form-row" id="agentSlowThinkRow">
-                <label>慢思考间隔（每N步）</label>
-                <div class="range-row"><input type="range" id="agentSlowThink" min="1" max="10" step="1" oninput="document.getElementById('agentSlowThinkVal').textContent=this.value"><span class="range-val" id="agentSlowThinkVal">3</span></div>
-                <div class="hint">双循环与 Plan Execute 模式可配置</div>
-              </div>
-              <div class="form-row">
-                <label>死循环检测阈值</label>
-                <div class="range-row"><input type="range" id="agentLoopThreshold" min="2" max="10" step="1" oninput="document.getElementById('agentLoopVal').textContent=this.value"><span class="range-val" id="agentLoopVal">3</span></div>
-                <div class="hint">留空=默认 3</div>
-              </div>
-            </div>
-          </div>
-
-          <div class="config-sub-block csb-subagent" style="border-left-color:#1976d2;background:#f5f9ff;">
-            <div class="sub-title">子Agent委派</div>
             <div class="form-row">
-              <label>最大嵌套深度</label>
-              <div class="range-row"><input type="range" id="agentMaxSubagentDepth" min="0" max="5" step="1" oninput="document.getElementById('agentMaxSubagentDepthVal').textContent=this.value;updateAgentSubagentDepthUI()"><span class="range-val" id="agentMaxSubagentDepthVal">3</span></div>
-              <div class="hint">用户定义 Subagent 可继续分派的最大层数；用户定义 Subagent 自身不可再委派；0=不允许创建子Agent</div>
-            </div>
-            <div id="agentSubagentActiveFields">
-              <div class="form-row">
-                <label>子Agent Token 预算</label>
-                <input type="number" id="agentSubagentTokenBudget" min="10000" max="2000000" step="10000" placeholder="留空=默认 100000">
-                <div class="hint">每次委派的独立额度（engine_config.subagent.token_budget），不占用父 Agent Token 预算</div>
-              </div>
-              <div class="form-row">
-                <label>子Agent 单轮输出上限</label>
-                <input type="number" id="agentSubagentMaxSingleTurnOutputTokens" min="256" max="16384" step="256" placeholder="留空=继承父 Agent">
-                <div class="hint">max_single_turn_output_tokens：每一轮 LLM 回复的最大输出 token；过小会截断续写、加速消耗 token_budget。最大步数直接复用父 Agent。</div>
-              </div>
-              <div class="form-row">
-                <label class="toggle-label">
-                  <span class="switch-text">子Agent 运行时压缩（留空=继承父）</span>
-                  <span class="switch-control">
-                    <select id="agentSubagentCompression" style="min-width:120px;">
-                      <option value="">继承父 Agent</option>
-                      <option value="true">强制开启</option>
-                      <option value="false">强制关闭</option>
-                    </select>
-                  </span>
-                </label>
-              </div>
-              <div class="form-row" id="agentSubagentTrimRow">
-                <label>子Agent Token 安全阈值</label>
-                <input type="number" id="agentSubagentTrimThreshold" min="0" max="200000" step="5000" placeholder="留空=继承父 Agent">
-                <div class="hint">子引擎单次 input_tokens 超过此值触发压缩；空=跟随父级上下文管理。强制关闭压缩时该字段无效。</div>
-              </div>
-              <div class="form-row">
-                <label>同一步最多委派数</label>
-                <div class="range-row"><input type="range" id="agentMaxParallelSubagents" min="1" max="8" step="1" oninput="document.getElementById('agentMaxParallelSubagentsVal').textContent=this.value"><span class="range-val" id="agentMaxParallelSubagentsVal">5</span></div>
-                <div class="hint">同一 LLM 步内可发起的 Subagent 上限，防止失控扇出</div>
-              </div>
+              <label>单轮输出上限</label>
+              <input type="number" id="agentMaxSingleTurnOutputTokens" value="4096" min="512" max="32000" step="512">
+              <div class="hint">单次回复最大 token；过小会中途截断</div>
             </div>
           </div>
         </div>
       </div>
+
+      <!-- ===== 4. Skill / 工具 / Subagent ===== -->
+      <div class="config-group">
+        <div class="config-group-header">
+          <span class="group-num">4</span>
+          <span class="group-title">能力挂载</span>
+        </div>
+        <div class="config-group-body">
+          <div class="form-row">
+            <label>Skill / 工具 / Subagent</label>
+            <div class="tabs">
+              <button type="button" class="tab-btn active" data-tab="skills" onclick="switchTab('skills')">Skill</button>
+              <button type="button" class="tab-btn" data-tab="tools" onclick="switchTab('tools')">工具</button>
+              <button type="button" class="tab-btn" data-tab="subagents" onclick="switchTab('subagents')">Subagent</button>
+            </div>
+            <div id="agentSkills" class="skill-list tab-panel active"></div>
+            <div id="agentTools" class="skill-list tab-panel"></div>
+            <div id="agentSubagents" class="skill-list tab-panel"></div>
+            <div class="hint">文件类工具默认勾选；`run_command` 需手动勾选。勾选的 Subagent 会作为独立工具暴露给主模型，执行时隔离上下文。</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ===== 高级：Loop + 上下文 ===== -->
+      <details class="config-advanced" id="agentAdvancedConfig">
+        <summary>高级配置<span class="adv-hint">Loop、上下文压缩、执行边界、Subagent 委派</span></summary>
+        <div class="config-advanced-body">
+          <div class="config-group">
+            <div class="config-group-header">
+              <span class="group-num">5</span>
+              <span class="group-title">Loop 类型</span>
+            </div>
+            <div class="config-group-body">
+              <div class="form-row" style="margin-bottom:0;">
+                <label>执行循环</label>
+                <select id="agentLoopMode">
+                  <option value="dual_loop">双循环（快循环 + 慢思考）</option>
+                  <option value="react">ReAct（单循环）</option>
+                </select>
+                <div class="hint">双循环适合复杂任务纠偏；ReAct 更轻量。规划开关在聊天窗口，不在这里。</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="config-group">
+            <div class="config-group-header">
+              <span class="group-num">6</span>
+              <span class="group-title">上下文管理</span>
+            </div>
+            <div class="config-group-body">
+              <div class="tabs">
+                <button type="button" class="tab-btn ctx-tab-btn active" data-ctx-tab="preflight" onclick="switchCtxTab('preflight')">运行前</button>
+                <button type="button" class="tab-btn ctx-tab-btn" data-ctx-tab="runtime" onclick="switchCtxTab('runtime')">运行时</button>
+              </div>
+
+              <div class="ctx-tab-panel active" data-ctx-tab="preflight">
+                <div class="config-group-desc">每轮对话开始前，规划系统提示词与历史消息预算，避免超出模型窗口。</div>
+                <div class="form-row" style="margin-bottom:0;">
+                  <label>系统提示词预算 (tokens)</label>
+                  <input type="number" id="agentCtxSystemBudget" min="4000" max="100000" step="1000" placeholder="留空 = 默认 40000">
+                  <div class="hint">含技能正文；超出时按比例压缩技能正文</div>
+                </div>
+              </div>
+
+              <div class="ctx-tab-panel" data-ctx-tab="runtime">
+                <div class="config-group-desc">对话进行中：压缩旧消息、限制步数与 token、定期慢思考纠偏。</div>
+
+                <div class="config-sub-block">
+                  <div class="sub-title">上下文压缩</div>
+                  <div class="form-row">
+                    <label class="toggle-label">
+                      <span class="switch-text">启用运行时压缩</span>
+                      <span class="switch-control">
+                        <input type="checkbox" id="agentRuntimeCompressionEnabled">
+                        <span class="switch-slider"></span>
+                      </span>
+                    </label>
+                    <div class="hint">关闭后不再裁剪上下文，也不卸载 tool_result。</div>
+                  </div>
+                  <div id="runtimeCompressionFields">
+                    <div class="form-row">
+                      <label>Token 安全阈值</label>
+                      <input type="number" id="agentTrimTokenThreshold" min="0" max="200000" step="5000" placeholder="留空 = 默认 90000">
+                      <div class="hint">单次输入超过此值触发压缩；0 禁用。建议 70000–100000</div>
+                    </div>
+                    <div id="offloadOptions">
+                      <div class="form-row">
+                        <label>卸载阈值 (字符)</label>
+                        <input type="number" id="agentOffloadThreshold" min="500" max="20000" step="500" placeholder="留空 = 默认 800">
+                        <div class="hint">tool_result 超长时卸载到临时文件，用摘要占位</div>
+                      </div>
+                      <div class="form-row">
+                        <label>摘要策略</label>
+                        <select id="agentOffloadStrategy">
+                          <option value="truncate">截断（取前 N 字符）</option>
+                          <option value="local">抽取式（通用打分）</option>
+                        </select>
+                      </div>
+                      <div class="form-row">
+                        <label>摘要字符数</label>
+                        <input type="number" id="agentOffloadSummaryChars" min="50" max="1000" step="50" placeholder="留空 = 默认 200">
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="config-sub-block">
+                  <div class="sub-title">执行边界</div>
+                  <div class="form-row-2col">
+                    <div class="form-row">
+                      <label>最大步数</label>
+                      <div class="range-row"><input type="range" id="agentMaxSteps" min="5" max="100" step="5" oninput="document.getElementById('agentMaxStepsVal').textContent=this.value"><span class="range-val" id="agentMaxStepsVal">30</span></div>
+                      <div class="hint">默认 30</div>
+                    </div>
+                    <div class="form-row">
+                      <label>Token 预算</label>
+                      <input type="number" id="agentTokenBudget" min="10000" max="500000" step="10000" placeholder="留空 = 默认 100000">
+                    </div>
+                  </div>
+                </div>
+
+                <div class="config-sub-block">
+                  <div class="sub-title">安全策略</div>
+                  <div class="form-row-2col">
+                    <div class="form-row" id="agentSlowThinkRow">
+                      <label>慢思考间隔（每 N 步）</label>
+                      <div class="range-row"><input type="range" id="agentSlowThink" min="1" max="10" step="1" oninput="document.getElementById('agentSlowThinkVal').textContent=this.value"><span class="range-val" id="agentSlowThinkVal">3</span></div>
+                      <div class="hint">仅双循环模式生效</div>
+                    </div>
+                    <div class="form-row">
+                      <label>死循环检测阈值</label>
+                      <div class="range-row"><input type="range" id="agentLoopThreshold" min="2" max="10" step="1" oninput="document.getElementById('agentLoopVal').textContent=this.value"><span class="range-val" id="agentLoopVal">3</span></div>
+                      <div class="hint">默认 3</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="config-sub-block csb-subagent">
+                  <div class="sub-title">Subagent 委派</div>
+                  <div class="form-row">
+                    <label>最大嵌套深度</label>
+                    <div class="range-row"><input type="range" id="agentMaxSubagentDepth" min="0" max="5" step="1" oninput="document.getElementById('agentMaxSubagentDepthVal').textContent=this.value;updateAgentSubagentDepthUI()"><span class="range-val" id="agentMaxSubagentDepthVal">3</span></div>
+                    <div class="hint">1 = 子 Agent 均为叶子；0 = 禁止创建子 Agent</div>
+                  </div>
+                  <div id="agentSubagentActiveFields">
+                    <div class="form-row">
+                      <label>Subagent Token 预算</label>
+                      <input type="number" id="agentSubagentTokenBudget" min="10000" max="2000000" step="10000" placeholder="留空 = 默认 100000">
+                      <div class="hint">每次委派的独立额度，不占用父 Agent 预算</div>
+                    </div>
+                    <div class="form-row">
+                      <label>Subagent 单轮输出上限</label>
+                      <input type="number" id="agentSubagentMaxSingleTurnOutputTokens" min="256" max="16384" step="256" placeholder="留空 = 继承父 Agent">
+                      <div class="hint">过小会截断续写。最大步数复用父 Agent。</div>
+                    </div>
+                    <div class="form-row">
+                      <label>Subagent 运行时压缩</label>
+                      <select id="agentSubagentCompression">
+                        <option value="">继承父 Agent</option>
+                        <option value="true">强制开启</option>
+                        <option value="false">强制关闭</option>
+                      </select>
+                    </div>
+                    <div class="form-row" id="agentSubagentTrimRow">
+                      <label>Subagent Token 安全阈值</label>
+                      <input type="number" id="agentSubagentTrimThreshold" min="0" max="200000" step="5000" placeholder="留空 = 继承父 Agent">
+                      <div class="hint">强制关闭压缩时该字段无效</div>
+                    </div>
+                    <div class="form-row" style="margin-bottom:0;">
+                      <label>同一步最多委派数</label>
+                      <div class="range-row"><input type="range" id="agentMaxParallelSubagents" min="1" max="8" step="1" oninput="document.getElementById('agentMaxParallelSubagentsVal').textContent=this.value"><span class="range-val" id="agentMaxParallelSubagentsVal">5</span></div>
+                      <div class="hint">同一 LLM 步内可发起的 Subagent 上限</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </details>
     </div>
 
     <div class="modal-footer">
-      <button class="btn btn-cancel" onclick="closeModal()">取消</button>
-      <button class="btn btn-primary" onclick="saveAgent()">保存</button>
+      <button type="button" class="btn btn-cancel" onclick="closeModal()">取消</button>
+      <button type="button" class="btn btn-primary" onclick="saveAgent()">保存</button>
     </div>
   </div>
 </div>
 
-<!-- Subagent 定义 Modal -->
+<!-- Subagent Modal -->
 <div class="modal-overlay" id="subagentModalOverlay">
-  <div class="modal sa-modal">
+  <div class="modal sa-modal" role="dialog" aria-modal="true" aria-labelledby="subagentModalTitle">
     <div class="modal-title">
       <span id="subagentModalTitle">新建 Subagent</span>
       <div class="sa-view-tabs">
@@ -483,37 +340,50 @@
     <div class="sa-modal-body">
       <div class="sa-panel active" id="saPanelForm">
         <div class="sa-compact-grid">
-          <div class="form-row">
+          <div class="form-row" id="subagentNameRow">
             <label>名称 *（工具名）</label>
-            <input type="text" id="subagentName" placeholder="report_reader">
+            <input type="text" id="subagentName" placeholder="report_reader" autocomplete="off">
+            <div class="form-error hidden" id="subagentNameError">请输入名称</div>
           </div>
           <div class="form-row">
             <label>模型</label>
             <select id="subagentModel"></select>
           </div>
         </div>
-        <div class="form-row">
+        <div class="form-row" id="subagentDescRow">
           <label>描述 *<span class="vis-badge vis-caller">父 Agent 可见</span></label>
-          <textarea id="subagentDesc" rows="2" style="width:100%;border:1px solid #ddd;border-radius:6px;padding:8px 10px;font-size:13px;outline:none;font-family:inherit;resize:vertical;" placeholder="写清「什么情况下调用我」。父 Agent 只看得到这句话，看不到下面的系统提示词。"></textarea>
-          <div class="hint">该文本会作为工具 description 暴露给父模型，并出现在父 Agent system prompt 的「已挂载 Subagent」段。</div>
+          <textarea id="subagentDesc" class="form-textarea sm" rows="2" placeholder="写清「什么情况下调用我」。父 Agent 只看得到这句话。"></textarea>
+          <div class="form-error hidden" id="subagentDescError">请输入描述</div>
+          <div class="hint">作为工具 description 暴露给父模型，也会出现在父 Agent 的「已挂载 Subagent」段。</div>
         </div>
-        <div class="form-row">
+        <div class="form-row" id="subagentPromptRow">
           <label>系统提示词 *<span class="vis-badge vis-self">仅本 Subagent 可见</span></label>
-          <textarea id="subagentPrompt" rows="5" style="width:100%;border:1px solid #ddd;border-radius:6px;padding:8px 10px;font-size:13px;outline:none;font-family:inherit;resize:vertical;" placeholder="定义子 Agent 角色与执行规范..."></textarea>
-          <div class="hint">只有在被委派后，子 Agent 自己会读到；父 Agent 完全看不到。</div>
+          <textarea id="subagentPrompt" class="form-textarea sm" rows="5" placeholder="定义子 Agent 角色与执行规范…"></textarea>
+          <div class="form-error hidden" id="subagentPromptError">请输入系统提示词</div>
+          <div class="hint">仅在被委派后由本 Subagent 读取；父 Agent 看不到。</div>
         </div>
         <div class="form-row" style="margin-bottom:0;">
           <label>Tools / Skills</label>
           <div class="tabs">
-            <button class="tab-btn active" data-sa-tab="tools" onclick="switchSaTab('tools')">工具</button>
-            <button class="tab-btn" data-sa-tab="skills" onclick="switchSaTab('skills')">Skill</button>
+            <button type="button" class="tab-btn active" data-sa-tab="tools" onclick="switchSaTab('tools')">工具</button>
+            <button type="button" class="tab-btn" data-sa-tab="skills" onclick="switchSaTab('skills')">Skill</button>
           </div>
           <div id="subagentTools" class="skill-list tab-panel active"></div>
           <div id="subagentSkills" class="skill-list tab-panel"></div>
-          <div class="hint">不可再挂载 Subagent。模型留空=继承主 Agent。</div>
+          <div class="hint">仅「元 Subagent」可被其他 Subagent 嵌套调用。模型留空 = 继承主 Agent。</div>
         </div>
-        <details class="sa-runtime-overrides" style="margin-top:14px;border:1px solid #e3eaf5;border-radius:8px;padding:10px 12px;background:#f8fbff;">
-          <summary style="cursor:pointer;font-weight:600;font-size:13px;">运行时覆盖（可选，空=跟随主 Agent）</summary>
+        <div class="form-row">
+          <label class="toggle-label">
+            <span class="switch-text">元 Subagent（可被其他 Subagent 嵌套委派）</span>
+            <span class="switch-control">
+              <input type="checkbox" id="subagentMeta">
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+          <div class="hint">勾选后，其他 Subagent 可继续把子任务派给我；仍需主 Agent 已挂载本定义。</div>
+        </div>
+        <details class="sa-runtime-overrides">
+          <summary>运行时覆盖（可选，空 = 跟随主 Agent）</summary>
           <div class="form-row-2col" style="margin-top:10px;">
             <div class="form-row">
               <label>Token 预算</label>
@@ -536,7 +406,7 @@
             <div class="form-row">
               <label>Token 安全阈值</label>
               <input type="number" id="saRuntimeTrimThreshold" min="0" max="200000" step="5000" placeholder="跟随主 Agent" oninput="updateSaRuntimeCompressionUI()">
-              <div class="hint">单次 input_tokens 超过此值触发压缩；设为 0 则禁用压缩与卸载。</div>
+              <div class="hint">单次输入超过此值触发压缩；0 则禁用压缩与卸载。</div>
             </div>
             <div id="saOffloadFields">
               <div class="form-row-2col">
@@ -553,10 +423,10 @@
                 <label>摘要策略</label>
                 <select id="saRuntimeOffloadStrategy">
                   <option value="">跟随主 Agent</option>
-                  <option value="truncate">截断（取前N字符，零成本）</option>
+                  <option value="truncate">截断（取前 N 字符）</option>
                   <option value="local">抽取式（通用打分）</option>
                 </select>
-                <div class="hint">仅覆盖本 Subagent；未填字段仍使用主 Agent 的 subagent 默认或父级继承。</div>
+                <div class="hint">仅覆盖本 Subagent；未填字段仍跟随主 Agent。</div>
               </div>
             </div>
           </div>
@@ -564,31 +434,30 @@
       </div>
 
       <div class="sa-panel" id="saPanelMarkdown">
-        <p class="sa-md-hint">YAML frontmatter + 正文为 system_prompt。<b>description</b> 是给父模型判断何时委派的名片（父 Agent 可见），正文是给子 Agent 自己的指令（父 Agent 看不到）。保存前会自动解析回表单字段。</p>
+        <p class="sa-md-hint">YAML frontmatter + 正文为系统提示词。<b>description</b> 是给父模型的委派名片；正文是给本 Subagent 的指令。保存前会解析回表单。</p>
         <textarea id="subagentMarkdown" class="sa-md-editor" spellcheck="false" placeholder="---&#10;name: report_reader&#10;description: ...&#10;tools: read_file, search_text&#10;skills:&#10;model:&#10;---&#10;你是一个..."></textarea>
       </div>
     </div>
 
     <div class="modal-footer">
-      <button class="btn btn-cancel" onclick="closeSubagentModal()">取消</button>
-      <button class="btn btn-primary" id="subagentSaveBtn" onclick="saveSubagent()">保存</button>
+      <button type="button" class="btn btn-cancel" onclick="closeSubagentModal()">取消</button>
+      <button type="button" class="btn btn-primary" id="subagentSaveBtn" onclick="saveSubagent()">保存</button>
     </div>
   </div>
 </div>
 
-<!-- 群聊（多 Agent）Modal -->
+<!-- 群聊 Modal -->
 <div class="modal-overlay" id="groupModalOverlay">
-  <div class="modal sa-modal" style="width:720px;">
+  <div class="modal sa-modal" style="width:720px;" role="dialog" aria-modal="true" aria-labelledby="groupModalTitle">
     <div class="modal-title">
       <span id="groupModalTitle">新建群聊</span>
     </div>
     <input type="hidden" id="groupId">
 
     <div class="sa-modal-body">
-      <!-- 基础信息 -->
       <div class="config-group">
         <div class="config-group-header">
-          <span class="group-num" style="background:#1a73e8;">1</span>
+          <span class="group-num">1</span>
           <span class="group-title">基础信息</span>
         </div>
         <div class="config-group-body">
@@ -600,23 +469,24 @@
                 <input type="file" id="groupAvatarInput" accept="image/png,image/jpeg,image/webp,image/gif" hidden onchange="onGroupAvatarSelected(event)">
                 <button type="button" class="btn-ghost" onclick="pickGroupAvatar()">上传头像</button>
                 <button type="button" class="btn-ghost" onclick="resetGroupAvatar()">使用默认</button>
-                <div class="hint">可选。支持 PNG、JPEG、WebP、GIF，最大 2MB。未上传时使用默认群聊头像。</div>
+                <div class="hint">可选。PNG / JPEG / WebP / GIF，最大 2MB。</div>
               </div>
             </div>
           </div>
-          <div class="form-row">
+          <div class="form-row" id="groupNameRow">
             <label>名称 *</label>
-            <input type="text" id="groupName" placeholder="如：A股圆桌会议">
+            <input type="text" id="groupName" placeholder="如：A股圆桌会议" autocomplete="off">
+            <div class="form-error hidden" id="groupNameError">请输入群聊名称</div>
           </div>
           <div class="form-row">
-            <label>描述<span class="vis-badge vis-ui">仅界面可见</span></label>
-            <input type="text" id="groupDescription" placeholder="简短描述这个群聊的用途（仅界面展示，模型不读取）">
+            <label>描述<span class="vis-badge vis-ui">界面可见</span></label>
+            <input type="text" id="groupDescription" placeholder="简短说明用途（仅界面展示，模型不读取）">
           </div>
           <div class="form-row">
             <label class="toggle-label">
               <span class="switch-text">
-                显示在聊天快捷栏
-                <span class="hint" style="margin-top:2px;">开启后，该群聊会出现在聊天输入框上方，点击即可切换到群聊模式。</span>
+                <span class="switch-text-main">显示在聊天快捷栏</span>
+                <span class="hint" style="margin-top:2px;">出现在聊天输入框上方，点击切换到群聊模式。</span>
               </span>
               <span class="switch-control">
                 <input type="checkbox" id="groupShowInComposer" onchange="toggleGroupComposerSort()">
@@ -627,19 +497,18 @@
           <div class="form-row hidden" id="groupComposerSortRow">
             <label>快捷栏排序</label>
             <input type="number" id="groupComposerSort" value="0" step="1">
-            <div class="hint">数字小的排在前面，相同则按创建时间。</div>
+            <div class="hint">数字越小越靠前，相同则按创建时间。</div>
           </div>
         </div>
       </div>
 
-      <!-- 主持人 -->
       <div class="config-group">
         <div class="config-group-header">
-          <span class="group-num" style="background:#ea4335;">2</span>
+          <span class="group-num">2</span>
           <span class="group-title">主持人</span>
         </div>
         <div class="config-group-body">
-          <div class="config-group-desc">主持人负责判断把问题转交给哪些成员，默认只转发不总结；没有合适成员时也可自己作答。</div>
+          <div class="config-group-desc">主持人负责把问题转交给合适成员；默认只转发不总结。没有合适成员时也可自己作答。</div>
           <div class="sa-compact-grid">
             <div class="form-row">
               <label>展示名</label>
@@ -648,49 +517,61 @@
             <div class="form-row">
               <label>模型</label>
               <select id="groupHostModel"></select>
-              <div class="hint">留空=默认模型。可在<a href="/model" style="color:#1a1a2e">模型</a>页管理</div>
+              <div class="hint">留空 = 默认模型。可在 <a href="/model" style="color:#1a1a2e">模型</a> 页管理</div>
             </div>
           </div>
           <div class="form-row">
-            <label>系统提示词（路由规则）<span class="vis-badge vis-self">仅主持人模型可见</span><span class="hint" style="display:inline;margin-left:8px;">未填写则使用默认的系统提示词（输入框占位符即默认内容）</span></label>
-            <textarea id="groupHostPrompt" rows="7" style="width:100%;border:1px solid #ddd;border-radius:6px;padding:9px 12px;font-size:13px;outline:none;font-family:inherit;resize:vertical;" placeholder="{{ default_host_prompt }}"></textarea>
+            <label>系统提示词（路由规则）<span class="vis-badge vis-self">仅主持人可见</span></label>
+            <textarea id="groupHostPrompt" class="form-textarea sm" rows="7" placeholder="{{ default_host_prompt }}"></textarea>
+            <div class="hint">未填写则使用输入框占位符中的默认提示词。</div>
+          </div>
+          <div class="form-row">
+            <label>主持人执行模式</label>
+            <select id="groupHostLoopMode" onchange="toggleGroupHostLoopMode()">
+              <option value="simple">单轮调度（默认）</option>
+              <option value="react">ReAct 多步调度</option>
+            </select>
+            <div class="hint">单轮：每个派发波次前决策一次。ReAct：同一用户回合内可检查能力、派发、读结果并继续决策。</div>
+          </div>
+          <div class="form-row hidden" id="groupHostMaxStepsRow">
+            <label>最大主持人步数</label>
+            <input type="number" id="groupHostMaxSteps" min="1" max="30" step="1" value="8">
+            <div class="hint">仅 ReAct 模式；每一步是一次主持人决策，不含成员执行。</div>
           </div>
           <div class="form-row">
             <label>成员匹配阈值</label>
             <input type="number" id="groupRouteScoreThreshold" min="0" max="1" step="0.05" value="0.6">
-            <div class="hint">主持人为每位成员打 0~1 匹配分，只有严格高于该阈值才派发；全部不达标时主持人自己回答。建议 0.5-0.7</div>
+            <div class="hint">主持人给成员打 0–1 分，严格高于阈值才派发；全不达标则自己答。建议 0.5–0.7</div>
           </div>
         </div>
       </div>
 
-      <!-- 成员 -->
       <div class="config-group">
         <div class="config-group-header">
-          <span class="group-num" style="background:#34a853;">3</span>
-          <span class="group-title">成员（引用已有 Agent）</span>
+          <span class="group-num">3</span>
+          <span class="group-title">成员</span>
         </div>
         <div class="config-group-body">
-          <div class="form-row">
-            <label>选择成员</label>
+          <div class="form-row" style="margin-bottom:0;">
+            <label>选择已有 Agent</label>
             <div id="groupMemberWarning" class="member-warning hidden" role="alert"></div>
             <div id="groupMembers" class="skill-list"></div>
-            <div class="hint">成员按勾选顺序依次发言；每个成员使用其自身 Agent 的模型、提示词、工具与技能。主持人依靠每个成员的「描述」判断该派发给谁，未填写描述的 Agent 无法被选中加入群聊。成员的「描述」请在 Agent 配置页填写，供主持人路由使用。</div>
+            <div class="hint">按勾选顺序发言；使用各自 Agent 配置。主持人靠成员「描述」路由——无描述的 Agent 无法加入。</div>
           </div>
         </div>
       </div>
 
-      <!-- 行为 -->
       <div class="config-group">
         <div class="config-group-header">
-          <span class="group-num" style="background:#9c27b0;">4</span>
+          <span class="group-num">4</span>
           <span class="group-title">行为</span>
         </div>
         <div class="config-group-body">
           <div class="form-row">
             <label class="toggle-label">
               <span class="switch-text">
-                最终答复
-                <span class="hint" style="margin-top:2px;">开启后，主持人结束讨论时会给出面向用户的最终答复（含自己撰写的答复与收尾总结）；关闭则只保留成员发言，仅当全场没有任何成员发言时才兜底作答。</span>
+                <span class="switch-text-main">主持人给出最终答复</span>
+                <span class="hint" style="margin-top:2px;">关闭后只保留成员发言；全场无人发言时仍会兜底作答。</span>
               </span>
               <span class="switch-control">
                 <input type="checkbox" id="groupSummarize">
@@ -701,24 +582,24 @@
           <div class="form-row">
             <label>最大讨论轮数</label>
             <input type="number" id="groupMaxRounds" min="1" max="20" step="1" value="1">
-            <div class="hint">单次用户输入内，主持人最多派发几轮；每轮结束后会复查成员输出再决定是否继续</div>
+            <div class="hint">单次用户输入内，主持人最多派发几轮</div>
           </div>
-          <div class="form-row">
+          <div class="form-row" style="margin-bottom:0;">
             <label>每轮最多成员数</label>
             <input type="number" id="groupMaxMembersPerRound" min="1" max="10" step="1" value="1">
-            <div class="hint">同一轮被指派的成员并行独立作答，互相看不到对方输出</div>
+            <div class="hint">同轮成员并行作答，互不可见</div>
           </div>
         </div>
       </div>
     </div>
 
     <div class="modal-footer">
-      <button class="btn btn-cancel" onclick="closeGroupModal()">取消</button>
-      <button class="btn btn-primary" id="groupSaveBtn" onclick="saveGroup()">保存</button>
+      <button type="button" class="btn btn-cancel" onclick="closeGroupModal()">取消</button>
+      <button type="button" class="btn btn-primary" id="groupSaveBtn" onclick="saveGroup()">保存</button>
     </div>
   </div>
 </div>
 {% endblock %}
 {% block scripts %}
-<script src="/static/js/agents.js?v=12"></script>
+<script src="/static/js/agents.js?v=13"></script>
 {% endblock %}

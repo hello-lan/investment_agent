@@ -1,6 +1,8 @@
 let instances = [];
 let builtins = [];
 let templateDefaults = null;
+let builtinFilter = '';
+let expandedBuiltin = null;
 
 function esc(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -15,60 +17,156 @@ function errorText(data) {
   return data.error || '请求失败';
 }
 
+function riskLabel(level) {
+  const n = Number(level) || 0;
+  if (n <= 0) return { text: 'L0 只读', cls: 'risk-l0' };
+  if (n === 1) return { text: 'L1 可写', cls: 'risk-l1' };
+  return { text: `L${n} 可执行`, cls: 'risk-l2' };
+}
+
+function showToast(message, kind) {
+  const host = document.getElementById('toastHost');
+  if (!host) return;
+  const el = document.createElement('div');
+  el.className = `tools-toast${kind ? ` is-${kind}` : ''}`;
+  el.textContent = message;
+  host.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('is-show'));
+  setTimeout(() => {
+    el.classList.remove('is-show');
+    setTimeout(() => el.remove(), 200);
+  }, 2800);
+}
+
+function setNotice(message) {
+  const notice = document.getElementById('toolsNotice');
+  const text = document.getElementById('toolsNoticeText');
+  if (!notice || !text) return;
+  if (!message) {
+    notice.classList.remove('is-visible');
+    text.textContent = '';
+    return;
+  }
+  text.textContent = message;
+  notice.classList.add('is-visible');
+}
+
+function setListLoading() {
+  const loading = '<div class="tools-loading">加载中…</div>';
+  document.getElementById('instanceList').innerHTML = loading;
+  document.getElementById('builtinList').innerHTML = loading;
+}
+
 async function loadAll() {
-  const [toolList, instanceList, templates] = await Promise.all([
-    fetch('/api/tools').then(r => r.json()),
-    fetch('/api/tools/instances').then(r => r.json()),
-    fetch('/api/tools/templates').then(r => r.json()),
-  ]);
-  builtins = (toolList || []).filter(item => item.kind !== 'instance');
-  instances = instanceList || [];
-  templateDefaults = (templates.templates || [])[0] || null;
-  renderInstances();
-  renderBuiltins();
+  setNotice('');
+  setListLoading();
+  try {
+    const [toolRes, instanceRes, templateRes] = await Promise.all([
+      fetch('/api/tools'),
+      fetch('/api/tools/instances'),
+      fetch('/api/tools/templates'),
+    ]);
+    if (!toolRes.ok || !instanceRes.ok || !templateRes.ok) {
+      throw new Error('部分接口返回失败');
+    }
+    const [toolList, instanceList, templates] = await Promise.all([
+      toolRes.json(),
+      instanceRes.json(),
+      templateRes.json(),
+    ]);
+    builtins = (toolList || []).filter(item => item.kind !== 'instance');
+    instances = instanceList || [];
+    templateDefaults = (templates.templates || [])[0] || null;
+    renderInstances();
+    renderBuiltins();
+  } catch (err) {
+    const msg = err && err.message ? err.message : '加载失败';
+    setNotice(`无法加载工具列表：${msg}`);
+    document.getElementById('instanceList').innerHTML = '<div class="tools-empty">加载失败</div>';
+    document.getElementById('builtinList').innerHTML = '<div class="tools-empty">加载失败</div>';
+  }
+}
+
+function paramCount(item) {
+  return Array.isArray(item.params) ? item.params.length : 0;
 }
 
 function renderInstances() {
   const box = document.getElementById('instanceList');
   if (!instances.length) {
-    box.innerHTML = '<div class="empty">还没有检索配置，点击右上角新建</div>';
+    box.innerHTML = '<div class="tools-empty">还没有检索配置。新建一份后，Agent 就能调用该检索服务。</div>';
     return;
   }
-  box.innerHTML = instances.map(item => `
-    <div class="model-item">
-      <div class="model-info">
-        <div class="model-name">
+  box.innerHTML = instances.map(item => {
+    const desc = (item.description || '').trim();
+    const count = paramCount(item);
+    return `
+    <div class="tool-row">
+      <div class="tool-row-main">
+        <div class="tool-row-title">
           ${esc(item.display_name)}
           <span class="badge badge-openai">${esc(item.tool_name)}</span>
         </div>
-        <div class="model-meta">${esc(item.base_url)}${esc(item.path)} · 超时 ${esc(item.timeout_seconds)} 秒</div>
+        ${desc ? `<div class="tool-row-desc" title="${esc(desc)}">${esc(desc)}</div>` : ''}
+        <div class="tool-row-meta">${esc(item.base_url)}${esc(item.path)} · 超时 ${esc(item.timeout_seconds)} 秒 · ${count} 个参数</div>
       </div>
-      <div class="model-actions">
+      <div class="tool-row-actions">
         <button class="btn btn-test btn-sm" data-test="${esc(item.id)}">测试</button>
         <button class="btn btn-ghost btn-sm" data-edit="${esc(item.id)}">编辑</button>
         <button class="btn btn-danger btn-sm" data-delete="${esc(item.id)}">删除</button>
       </div>
-    </div>
-  `).join('');
+    </div>`;
+  }).join('');
+}
+
+function filteredBuiltins() {
+  const q = builtinFilter.trim().toLowerCase();
+  if (!q) return builtins;
+  return builtins.filter(item => {
+    const name = String(item.name || '').toLowerCase();
+    const desc = String(item.description || '').toLowerCase();
+    return name.includes(q) || desc.includes(q);
+  });
 }
 
 function renderBuiltins() {
   const box = document.getElementById('builtinList');
+  const rows = filteredBuiltins();
   if (!builtins.length) {
-    box.innerHTML = '<div class="empty">没有内置工具</div>';
+    box.innerHTML = '<div class="tools-empty">没有内置工具</div>';
     return;
   }
-  box.innerHTML = builtins.map(item => `
-    <div class="model-item">
-      <div class="model-info">
-        <div class="model-name">
+  if (!rows.length) {
+    box.innerHTML = '<div class="tools-empty">没有匹配的内置工具</div>';
+    return;
+  }
+  box.innerHTML = rows.map(item => {
+    const risk = riskLabel(item.risk_level);
+    const open = expandedBuiltin === item.name;
+    const tags = Array.isArray(item.capability_tags) ? item.capability_tags : [];
+    const bind = item.auto_bound
+      ? '<span class="bind-tag bind-auto">默认启用</span>'
+      : '<span class="bind-tag bind-manual">需手动勾选</span>';
+    const tagsHtml = tags.length
+      ? `<div class="tool-tags">${tags.map(t => `<span class="tool-tag">${esc(t)}</span>`).join('')}</div>`
+      : '';
+    return `
+    <div class="tool-row is-expandable${open ? ' is-open' : ''}" data-builtin="${esc(item.name)}">
+      <svg class="tool-chevron" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M6 3l5 5-5 5z"/></svg>
+      <div class="tool-row-main">
+        <div class="tool-row-title">
           ${esc(item.name)}
-          <span class="default-tag">${item.auto_bound ? '默认勾选，可取消' : '需在 Agent 中勾选'}</span>
+          <span class="risk-badge ${risk.cls}">${risk.text}</span>
+          ${bind}
         </div>
-        <div class="model-meta">${esc(item.description || '')}</div>
+        <div class="tool-row-desc">${esc(item.description || '')}</div>
+        <div class="tool-row-detail">
+          ${esc(item.description || '暂无说明')}
+          ${tagsHtml}
+        </div>
       </div>
-    </div>
-  `).join('');
+    </div>`;
+  }).join('');
 }
 
 function blankParam() {
@@ -90,14 +188,24 @@ function paramCard(param) {
   const valuePlaceholder = type === 'array' ? '逗号分隔，如 a,b' : '固定值';
   return `
     <div class="param-card" data-source="${source}">
-      <input type="text" class="p-key" placeholder="参数名" value="${esc(param.key)}">
-      <select class="p-source">
-        <option value="llm" ${source === 'llm' ? 'selected' : ''}>模型填写</option>
-        <option value="fixed" ${source === 'fixed' ? 'selected' : ''}>固定值</option>
-      </select>
-      <select class="p-type">${types}</select>
+      <div class="param-cell-key">
+        <div class="param-field-label">参数名</div>
+        <input type="text" class="p-key" placeholder="参数名" value="${esc(param.key)}">
+      </div>
+      <div class="param-cell-source">
+        <div class="param-field-label">来源</div>
+        <select class="p-source">
+          <option value="llm" ${source === 'llm' ? 'selected' : ''}>模型填写</option>
+          <option value="fixed" ${source === 'fixed' ? 'selected' : ''}>固定值</option>
+        </select>
+      </div>
+      <div class="param-cell-type">
+        <div class="param-field-label">类型</div>
+        <select class="p-type">${types}</select>
+      </div>
       <div class="param-detail">
-        <input type="text" class="p-desc llm-only" placeholder="写明含义；有取值范围或枚举请列出。模型可见" title="写明含义；有取值范围或枚举请列出。模型可见" value="${esc(param.description || '')}" ${source === 'fixed' ? 'hidden' : ''}>
+        <div class="param-field-label">说明 / 固定值</div>
+        <input type="text" class="p-desc llm-only" placeholder="写明含义；有取值范围或枚举请列出" title="写明含义；有取值范围或枚举请列出。模型可见" value="${esc(param.description || '')}" ${source === 'fixed' ? 'hidden' : ''}>
         <input type="text" class="p-value fixed-only" placeholder="${valuePlaceholder}" value="${esc(param.value || '')}" ${source === 'llm' ? 'hidden' : ''}>
       </div>
       <label class="check-label llm-only" ${source === 'fixed' ? 'hidden' : ''}>
@@ -123,11 +231,19 @@ function readParams() {
   }));
 }
 
+function setTestResult(text, state) {
+  const target = document.getElementById('testResult');
+  if (!target) return;
+  target.textContent = text || '';
+  target.classList.remove('is-ok', 'is-fail', 'is-pending');
+  if (state) target.classList.add(`is-${state}`);
+}
+
 function openModal(id) {
   const overlay = document.getElementById('modalOverlay');
-  document.getElementById('testResult').textContent = '';
+  setTestResult('', '');
   if (!id) {
-    document.getElementById('modalTitle').textContent = '新建检索工具';
+    document.getElementById('modalTitle').textContent = '新建检索';
     document.getElementById('editId').value = '';
     document.getElementById('displayName').value = '';
     document.getElementById('toolName').value = '';
@@ -140,7 +256,7 @@ function openModal(id) {
   } else {
     const item = instances.find(row => row.id === id);
     if (!item) return;
-    document.getElementById('modalTitle').textContent = '编辑检索工具';
+    document.getElementById('modalTitle').textContent = '编辑检索';
     document.getElementById('editId').value = item.id;
     document.getElementById('displayName').value = item.display_name;
     document.getElementById('toolName').value = item.tool_name;
@@ -151,6 +267,10 @@ function openModal(id) {
     renderParams(item.params || []);
   }
   overlay.classList.add('open');
+  requestAnimationFrame(() => {
+    const input = document.getElementById('displayName');
+    if (input) input.focus();
+  });
 }
 
 function closeModal() {
@@ -178,36 +298,57 @@ async function saveInstance() {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    alert(errorText(data));
+    showToast(errorText(data), 'fail');
     return;
   }
   closeModal();
+  showToast(id ? '已保存' : '已创建', 'ok');
   await loadAll();
 }
 
-async function testConnection(baseUrl) {
+async function testConnection(baseUrl, button) {
   const url = baseUrl || document.getElementById('baseUrl').value.trim();
-  const target = document.getElementById('testResult');
-  if (target && !baseUrl) target.textContent = '正在连接…';
-  const res = await fetch('/api/tools/test', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ base_url: url }),
-  });
-  const data = await res.json().catch(() => ({}));
-  let text = '连接失败';
-  if (data.ok) {
-    text = `连接成功（${data.status_code}）${data.body ? ' ' + data.body : ''}`;
-  } else if (data.error) {
-    text = data.error;
-  } else if (data.status_code) {
-    text = `服务返回 ${data.status_code}${data.body ? ' ' + data.body : ''}`;
+  const fromModal = !baseUrl;
+  const btn = button || (fromModal ? document.getElementById('modalTestBtn') : null);
+  const prevLabel = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '测试中…';
   }
-  if (baseUrl) {
-    alert(text);
-    return;
+  if (fromModal) setTestResult('正在连接…', 'pending');
+
+  try {
+    const res = await fetch('/api/tools/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base_url: url }),
+    });
+    const data = await res.json().catch(() => ({}));
+    let text = '连接失败';
+    let ok = false;
+    if (data.ok) {
+      ok = true;
+      text = `连接成功（${data.status_code}）${data.body ? ' ' + data.body : ''}`;
+    } else if (data.error) {
+      text = data.error;
+    } else if (data.status_code) {
+      text = `服务返回 ${data.status_code}${data.body ? ' ' + data.body : ''}`;
+    }
+    if (fromModal) {
+      setTestResult(text, ok ? 'ok' : 'fail');
+    } else {
+      showToast(text, ok ? 'ok' : 'fail');
+    }
+  } catch (err) {
+    const text = err && err.message ? err.message : '连接失败';
+    if (fromModal) setTestResult(text, 'fail');
+    else showToast(text, 'fail');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevLabel || '测试';
+    }
   }
-  if (target) target.textContent = text;
 }
 
 async function deleteInstance(id) {
@@ -217,9 +358,10 @@ async function deleteInstance(id) {
   const res = await fetch(`/api/tools/instances/${id}`, { method: 'DELETE' });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    alert(errorText(data));
+    showToast(errorText(data), 'fail');
     return;
   }
+  showToast('已删除', 'ok');
   await loadAll();
 }
 
@@ -244,7 +386,7 @@ document.getElementById('paramList').addEventListener('click', event => {
   if (!button) return;
   const cards = document.querySelectorAll('#paramList .param-card');
   if (cards.length <= 1) {
-    alert('至少保留一个请求参数。');
+    showToast('至少保留一个请求参数', 'fail');
     return;
   }
   button.closest('.param-card').remove();
@@ -264,12 +406,35 @@ document.getElementById('instanceList').addEventListener('click', event => {
   const test = event.target.closest('[data-test]');
   if (test) {
     const item = instances.find(row => row.id === test.dataset.test);
-    if (item) testConnection(item.base_url);
+    if (item) testConnection(item.base_url, test);
   }
+});
+
+document.getElementById('builtinList').addEventListener('click', event => {
+  const row = event.target.closest('[data-builtin]');
+  if (!row) return;
+  const name = row.dataset.builtin;
+  expandedBuiltin = expandedBuiltin === name ? null : name;
+  renderBuiltins();
+});
+
+document.getElementById('builtinFilter').addEventListener('input', event => {
+  builtinFilter = event.target.value || '';
+  renderBuiltins();
+});
+
+document.getElementById('toolsRetry').addEventListener('click', () => {
+  loadAll();
 });
 
 document.getElementById('modalOverlay').addEventListener('click', event => {
   if (event.target.id === 'modalOverlay') closeModal();
+});
+
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  const overlay = document.getElementById('modalOverlay');
+  if (overlay && overlay.classList.contains('open')) closeModal();
 });
 
 loadAll();

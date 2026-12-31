@@ -1,5 +1,7 @@
 """群聊（多 Agent）定义 API 路由 — 薄层，委托 GroupService 处理业务逻辑。"""
 
+from typing import Literal
+
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
@@ -14,6 +16,8 @@ class GroupEntry(BaseModel):
     host_name: str = "主持人"
     host_model_id: str = ""
     host_prompt: str = ""
+    host_loop_mode: Literal["simple", "react"] = "simple"
+    host_max_steps: int = Field(default=8, ge=1, le=30)
     avatar: str = ""
     member_agent_ids: list[str] = Field(default_factory=list)
     summarize: bool = False
@@ -38,6 +42,8 @@ async def create_group(body: GroupEntry):
         host_name=body.host_name,
         host_model_id=body.host_model_id,
         host_prompt=body.host_prompt,
+        host_loop_mode=body.host_loop_mode,
+        host_max_steps=body.host_max_steps,
         member_agent_ids=body.member_agent_ids,
         summarize=body.summarize,
         max_turns=body.max_turns,
@@ -68,6 +74,8 @@ async def update_group(group_id: str, body: GroupEntry):
         host_name=body.host_name,
         host_model_id=body.host_model_id,
         host_prompt=body.host_prompt,
+        host_loop_mode=body.host_loop_mode,
+        host_max_steps=body.host_max_steps,
         member_agent_ids=body.member_agent_ids,
         summarize=body.summarize,
         max_turns=body.max_turns,

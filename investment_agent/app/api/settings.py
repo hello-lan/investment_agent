@@ -24,19 +24,31 @@ class ModelEntry(BaseModel):
     enable_cache: bool = True          # 是否启用Prompt缓存优化
     cache_read_price: float | None = None       # 每百万 token 缓存命中价格
     cache_creation_price: float | None = None   # 每百万 token 缓存写入价格
+    supports_thinking: bool = False    # 是否支持 Think Mode（聊天页显示开关）
+    enable_thinking: bool = True       # 支持时的默认开关
+    reasoning_effort: str | None = None  # low / high / max，空则不传
 
 
 @router.get("/models")
 async def list_models():
     async with get_db() as db:
         cursor = await db.execute(
-            "SELECT id, name, type, model, base_url, is_default, is_utility, input_price, output_price, currency, enable_cache, cache_read_price, cache_creation_price FROM models ORDER BY created_at"
+            "SELECT id, name, type, model, base_url, is_default, is_utility, "
+            "input_price, output_price, currency, enable_cache, cache_read_price, "
+            "cache_creation_price, supports_thinking, enable_thinking, reasoning_effort "
+            "FROM models ORDER BY created_at"
         )
         rows = await cursor.fetchall()
+    items = []
+    for r in rows:
+        item = dict(r)
+        item["supports_thinking"] = bool(item.get("supports_thinking"))
+        item["enable_thinking"] = bool(item.get("enable_thinking", 1))
+        items.append(item)
     return {
         "default": next((r["id"] for r in rows if r["is_default"]), None),
         "utility": next((r["id"] for r in rows if r["is_utility"]), None),
-        "list": [dict(r) for r in rows],
+        "list": items,
     }
 
 
@@ -45,6 +57,7 @@ async def add_model(body: ModelEntry):
     """添加模型：第一个模型自动设为默认"""
     mid = body.id.strip() or str(uuid.uuid4())[:8]
     now = datetime.now(timezone.utc).isoformat()
+    effort = (body.reasoning_effort or "").strip() or None
     async with get_db() as db:
         row = await db.execute("SELECT id FROM models WHERE id = ?", (mid,))
         if await row.fetchone():
@@ -53,8 +66,19 @@ async def add_model(body: ModelEntry):
         count = await db.execute("SELECT COUNT(*) FROM models")
         is_first = (await count.fetchone())[0] == 0
         await db.execute(
-            "INSERT INTO models (id, name, type, api_key, model, base_url, is_default, is_utility, input_price, output_price, currency, enable_cache, cache_read_price, cache_creation_price, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (mid, body.name, body.type, body.api_key, body.model, body.base_url, 1 if is_first else 0, 1 if is_first else 0, body.input_price, body.output_price, body.currency, body.enable_cache, body.cache_read_price, body.cache_creation_price, now),
+            "INSERT INTO models (id, name, type, api_key, model, base_url, is_default, "
+            "is_utility, input_price, output_price, currency, enable_cache, "
+            "cache_read_price, cache_creation_price, supports_thinking, enable_thinking, "
+            "reasoning_effort, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                mid, body.name, body.type, body.api_key, body.model, body.base_url,
+                1 if is_first else 0, 1 if is_first else 0,
+                body.input_price, body.output_price, body.currency, body.enable_cache,
+                body.cache_read_price, body.cache_creation_price,
+                1 if body.supports_thinking else 0,
+                1 if body.enable_thinking else 0,
+                effort, now,
+            ),
         )
         await db.commit()
     return {"id": mid}
@@ -95,9 +119,20 @@ async def update_model(model_id: str, body: ModelEntry):
             raise HTTPException(status_code=404, detail="Model not found")
         # 前端传来脱敏值 *** 表示不修改 Key
         api_key = existing["api_key"] if body.api_key == "***" else body.api_key
+        effort = (body.reasoning_effort or "").strip() or None
         await db.execute(
-            "UPDATE models SET name=?, type=?, api_key=?, model=?, base_url=?, input_price=?, output_price=?, currency=?, enable_cache=?, cache_read_price=?, cache_creation_price=? WHERE id=?",
-            (body.name, body.type, api_key, body.model, body.base_url, body.input_price, body.output_price, body.currency, body.enable_cache, body.cache_read_price, body.cache_creation_price, model_id),
+            "UPDATE models SET name=?, type=?, api_key=?, model=?, base_url=?, "
+            "input_price=?, output_price=?, currency=?, enable_cache=?, "
+            "cache_read_price=?, cache_creation_price=?, supports_thinking=?, "
+            "enable_thinking=?, reasoning_effort=? WHERE id=?",
+            (
+                body.name, body.type, api_key, body.model, body.base_url,
+                body.input_price, body.output_price, body.currency, body.enable_cache,
+                body.cache_read_price, body.cache_creation_price,
+                1 if body.supports_thinking else 0,
+                1 if body.enable_thinking else 0,
+                effort, model_id,
+            ),
         )
         await db.commit()
     return {"success": True}

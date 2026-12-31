@@ -12,6 +12,8 @@ from typing import List, Dict, Optional, Tuple
 
 import requests
 
+from title_utils import extract_report_year_from_title, is_summary_title
+
 # sources/ -> scripts/ -> skill/ -> skills/ -> extensions/ -> 项目根
 _PROJECT_ROOT = Path(__file__).resolve().parents[5]
 
@@ -47,7 +49,7 @@ class CninfoConfig:
 
     CATEGORY_KEYWORDS = {
         "年报": ["年度报告", "年报"],
-        "半年报": ["半年度报告", "半年报"],
+        "半年报": ["半年度报告", "半年报", "中期报告", "中报"],
         "季报": ["季度报告", "季报", "第一季度报告", "第三季度报告"],
     }
 
@@ -116,7 +118,7 @@ class CninfoSpider:
 
         category_value = {
             "年报": "category_ndbg_szsh",
-            "半年报": "category_sjdbg_szsh",
+            "半年报": "category_bndbg_szsh",
             "季报": "category_yjdbg_szsh",
         }.get(category, "category_ndbg_szsh")
 
@@ -144,8 +146,7 @@ class CninfoSpider:
             announcements = result.get("announcements", [])
             for item in announcements:
                 title = item.get("announcementTitle", "")
-                year_match = re.search(r"(20\d{2}|19\d{2})", title)
-                item["report_year"] = int(year_match.group(1)) if year_match else None
+                item["report_year"] = extract_report_year_from_title(title)
             return announcements
         except Exception as e:
             self._log(f"搜索失败 {stock_code}: {str(e)}")
@@ -239,18 +240,24 @@ class CninfoSpider:
                 if a.get("report_year") and start_year <= a["report_year"] <= (end_year or 9999)
             ]
 
-        # 按标题关键词二次筛选
+        # 按标题关键词二次筛选；摘要硬过滤（仅摘要时该年视为未命中）
         keywords = CninfoConfig.CATEGORY_KEYWORDS.get(category, [category])
         all_announcements = [
             a for a in all_announcements
             if any(kw in a.get("announcementTitle", "") for kw in keywords)
+            and not is_summary_title(a.get("announcementTitle", ""))
+            and not (
+                category == "年报"
+                and any(
+                    marker in a.get("announcementTitle", "")
+                    for marker in ("半年度", "半年报", "中期报告", "季度报告", "季报")
+                )
+            )
         ]
 
-        # 按年份去重（每年只保留一条，优先级：中文完整版 > 英文版 > 摘要版）
+        # 按年份去重（每年只保留一条，优先级：中文完整版 > 英文版）
         def _title_priority(title: str) -> int:
-            """标题优先级：0=中文完整版(最优先), 1=英文版, 2=摘要版(最不优先)"""
-            if "摘要" in title:
-                return 2
+            """标题优先级：0=中文完整版(最优先), 1=英文版"""
             if "英文版" in title or "英文" in title or "English" in title:
                 return 1
             return 0
@@ -281,6 +288,13 @@ class CninfoSpider:
                     "title": title,
                     "file_path": str(self.save_dir / stock_code / f"{save_name}.pdf"),
                     "year": item.get("report_year"),
+                    "report_type": (
+                        "semiannual"
+                        if category == "半年报"
+                        else "quarterly"
+                        if category == "季报"
+                        else "annual"
+                    ),
                     "source": self.source_name,
                 })
             time.sleep(CninfoConfig.DOWNLOAD_DELAY)

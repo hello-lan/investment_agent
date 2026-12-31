@@ -12,6 +12,7 @@ class MarkdownSkill(BaseSkill):
         self.tools = parsed.tools
         self.skill_type = parsed.skill_type
         self.depends_on = parsed.depends_on
+        self.capability_tags = tuple(parsed.capabilities)
         self._schema = parsed.schema
         self._entry = parsed.entry
         self._skill_dir = parsed.skill_dir

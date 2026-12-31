@@ -12,6 +12,8 @@ from typing import List, Dict
 
 import requests
 
+from title_utils import extract_report_year_from_title, is_summary_title
+
 # sources/ -> scripts/ -> skill/ -> skills/ -> extensions/ -> 项目根
 _PROJECT_ROOT = Path(__file__).resolve().parents[5]
 
@@ -46,8 +48,13 @@ class SinaSpider:
 
     CATEGORY_KEYWORDS = {
         "年报": ["年度报告", "年报"],
-        "半年报": ["半年度报告", "半年报", "中期报告"],
+        "半年报": ["半年度报告", "半年报", "中期报告", "中报"],
         "季报": ["季度报告", "季报", "第一季度报告", "第三季度报告"],
+    }
+    CATEGORY_PATHS = {
+        "年报": "vCB_Bulletin/stockid/{stock}/page_type/ndbg.phtml",
+        "半年报": "vCB_BulletinZhong/stockid/{stock}/page_type/zqbg.phtml",
+        "季报": "vCB_AllBulletin/stockid/{stock}.phtml",
     }
 
     def __init__(self, save_dir: str = None, delay: float = None):
@@ -86,8 +93,11 @@ class SinaSpider:
         if end_date is None:
             end_date = datetime.now().strftime("%Y-%m-%d")
 
-        # 新浪财经公告页
-        url = f"https://vip.stock.finance.sina.com.cn/corp/go.php/vCB_AllBulletin/stockid/{stock_code}.phtml"
+        category_path = self.CATEGORY_PATHS.get(
+            category,
+            self.CATEGORY_PATHS["年报"],
+        ).format(stock=stock_code)
+        url = f"https://vip.stock.finance.sina.com.cn/corp/go.php/{category_path}"
 
         try:
             self._log(f"搜索 {stock_code} 页码: {page}")
@@ -104,6 +114,13 @@ class SinaSpider:
             announcements = [
                 a for a in announcements
                 if any(kw in a.get("announcementTitle", "") for kw in keywords)
+                and not (
+                    category == "年报"
+                    and any(
+                        marker in a.get("announcementTitle", "")
+                        for marker in ("半年度", "半年报", "中期报告", "季度报告", "季报")
+                    )
+                )
             ]
 
             # 按日期范围过滤
@@ -130,6 +147,24 @@ class SinaSpider:
         """解析新浪财经公告页面HTML"""
         announcements = []
 
+        date_list_pattern = re.compile(
+            r"(\d{4}-\d{2}-\d{2})&nbsp;\s*"
+            r'<a[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a>',
+            re.DOTALL | re.IGNORECASE,
+        )
+        for date_str, href, title in date_list_pattern.findall(html):
+            title_clean = re.sub(r"<[^>]+>", "", title).strip()
+            announcements.append(
+                {
+                    "announcementTitle": title_clean,
+                    "adjunctUrl": self._build_pdf_url(href, stock_code),
+                    "report_year": extract_report_year_from_title(title_clean),
+                    "announcementTime": date_str,
+                }
+            )
+        if announcements:
+            return announcements
+
         # 匹配公告表格行: 包含日期和标题的行
         # 新浪公告页面的表格结构: <tr> ... <td>日期</td> <td><a href="...">标题</a></td> ... </tr>
         row_pattern = re.compile(
@@ -142,8 +177,6 @@ class SinaSpider:
         matches = row_pattern.findall(html)
         for date_str, href, title in matches:
             title_clean = re.sub(r'<[^>]+>', '', title).strip()
-            year_match = re.search(r"(20\d{2}|19\d{2})", title_clean)
-            year = int(year_match.group(1)) if year_match else None
 
             # 构建PDF链接
             adjunct_url = self._build_pdf_url(href, stock_code)
@@ -151,7 +184,7 @@ class SinaSpider:
             announcements.append({
                 "announcementTitle": title_clean,
                 "adjunctUrl": adjunct_url,
-                "report_year": year,
+                "report_year": extract_report_year_from_title(title_clean),
                 "announcementTime": date_str,
             })
 
@@ -170,8 +203,6 @@ class SinaSpider:
 
             for i, (href, title) in enumerate(links):
                 title_clean = re.sub(r'<[^>]+>', '', title).strip()
-                year_match = re.search(r"(20\d{2}|19\d{2})", title_clean)
-                year = int(year_match.group(1)) if year_match else None
 
                 date_str = dates[i] if i < len(dates) else ""
                 adjunct_url = self._build_pdf_url(href, stock_code)
@@ -179,7 +210,7 @@ class SinaSpider:
                 announcements.append({
                     "announcementTitle": title_clean,
                     "adjunctUrl": adjunct_url,
-                    "report_year": year,
+                    "report_year": extract_report_year_from_title(title_clean),
                     "announcementTime": date_str,
                 })
 
@@ -295,6 +326,21 @@ class SinaSpider:
                 if a.get("report_year") and start_year <= a["report_year"] <= (end_year or 9999)
             ]
 
+        # 摘要硬过滤（仅摘要时该年视为未命中）
+        all_announcements = [
+            a
+            for a in all_announcements
+            if not is_summary_title(a.get("announcementTitle", ""))
+        ]
+
+        def _title_priority(item: Dict) -> int:
+            title = item.get("announcementTitle", "")
+            if "英文" in title or "English" in title:
+                return 1
+            return 0
+
+        all_announcements.sort(key=_title_priority)
+
         # 按年份去重
         seen_years = set()
         deduped = []
@@ -322,6 +368,13 @@ class SinaSpider:
                     "title": title,
                     "file_path": str(self.save_dir / stock_code / f"{save_name}.pdf"),
                     "year": item.get("report_year"),
+                    "report_type": (
+                        "semiannual"
+                        if category == "半年报"
+                        else "quarterly"
+                        if category == "季报"
+                        else "annual"
+                    ),
                     "source": self.source_name,
                 })
             time.sleep(self.DOWNLOAD_DELAY)

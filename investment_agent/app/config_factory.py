@@ -14,7 +14,7 @@ from ..agent.config import (
 )
 from ..agent.prompts import DEFAULT_SYSTEM_PROMPT
 from ..agent.constants import OffloadSummaryStrategy, ProviderType, LoopMode
-from ..agent.core.provider import ClaudeProvider, ModelProvider, OpenAICompatProvider
+from ..agent.llm.provider import ClaudeProvider, ModelProvider, OpenAICompatProvider
 from ..agent.skills.cache import get_cache
 from ..config import get_settings
 from .storage import SqliteStorage
@@ -42,7 +42,35 @@ def _provider_from_config(cfg: dict) -> ModelProvider:
     if cfg.get("enable_cache", True):
         provider.supports_cache_control = True
 
+    supports_thinking = bool(cfg.get("supports_thinking"))
+    provider.supports_thinking = supports_thinking
+    if supports_thinking:
+        provider.thinking_enabled = bool(cfg.get("enable_thinking", 1))
+        effort = (cfg.get("reasoning_effort") or "").strip() or None
+        provider.reasoning_effort = effort
+    else:
+        provider.thinking_enabled = None
+        provider.reasoning_effort = None
+
     return provider
+
+
+def _thinking_fields_from_provider(provider: ModelProvider) -> dict:
+    """从 Provider 提取 Think Mode 运行时字段。"""
+    supports = bool(getattr(provider, "supports_thinking", False))
+    if not supports:
+        return {
+            "supports_thinking": False,
+            "think_mode": None,
+            "reasoning_effort": None,
+        }
+    enabled = getattr(provider, "thinking_enabled", None)
+    effort = getattr(provider, "reasoning_effort", None)
+    return {
+        "supports_thinking": True,
+        "think_mode": bool(enabled) if enabled is not None else True,
+        "reasoning_effort": (effort or "").strip() or None,
+    }
 
 
 async def get_provider(model_id: str | None = None) -> ModelProvider:
@@ -108,7 +136,7 @@ def _resolve_engine_params(agent_cfg: dict | None) -> dict:
     if runtime_context_compression_enabled is False:
         context_trim_token_threshold = 0
 
-    from ..agent.core.subagent_config import merge_engine_subagent_block
+    from ..agent.core.subagent.config import merge_engine_subagent_block
 
     # L1：主 Agent 的子运行时默认；兼容旧扁平 subagent_token_budget
     flat_sub_budget = _resolve_preferring_agent(
@@ -142,11 +170,11 @@ def _resolve_engine_params(agent_cfg: dict | None) -> dict:
         "max_parallel_subagents": _resolve_preferring_agent(
             agent_cfg, global_cfg, "max_parallel_subagents", MAX_PARALLEL_SUBAGENTS_DEFAULT,
         ),
-        "offload_threshold": _resolve_preferring_agent(agent_cfg, global_cfg, "offload_threshold", 800),
+        "offload_threshold": _resolve_preferring_agent(agent_cfg, global_cfg, "offload_threshold", 8000),
         "offload_summary_strategy": _resolve_preferring_agent(
             agent_cfg, global_cfg, "offload_summary_strategy", OffloadSummaryStrategy.TRUNCATE,
         ),
-        "offload_summary_chars": _resolve_preferring_agent(agent_cfg, global_cfg, "offload_summary_chars", 200),
+        "offload_summary_chars": _resolve_preferring_agent(agent_cfg, global_cfg, "offload_summary_chars", 600),
         "subagent_workspace_dir": _resolve_preferring_agent(
             agent_cfg, global_cfg, "subagent_workspace_dir", SUBAGENT_WORKSPACE_DIR_DEFAULT,
         ),
@@ -270,6 +298,7 @@ async def load_agent_run_config(
             if generic:
                 mounted_subagents.append(generic)
 
+    thinking = _thinking_fields_from_provider(provider)
     return AgentRunConfig(
         provider=provider,
         model_name=provider.model,
@@ -278,6 +307,9 @@ async def load_agent_run_config(
         agent_name=fields["agent_name"],
         temperature=fields["temperature"],
         max_single_turn_output_tokens=fields["max_single_turn_output_tokens"],
+        supports_thinking=thinking["supports_thinking"],
+        think_mode=thinking["think_mode"],
+        reasoning_effort=thinking["reasoning_effort"],
         max_steps=engine_params["max_steps"],
         slow_think_interval=engine_params["slow_think_interval"],
         loop_mode=engine_params["loop_mode"],

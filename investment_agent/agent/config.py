@@ -27,9 +27,9 @@ class EngineConfig:
     context_trim_token_threshold: int = 0  # input_tokens 超过此阈值时触发安全压缩（0=禁用）
     max_subagent_depth: int = 3
     max_parallel_subagents: int = MAX_PARALLEL_SUBAGENTS_DEFAULT
-    offload_threshold: int = 800
+    offload_threshold: int = 8000
     offload_summary_strategy: str = OffloadSummaryStrategy.TRUNCATE
-    offload_summary_chars: int = 200
+    offload_summary_chars: int = 600
     subagent_workspace_dir: str = SUBAGENT_WORKSPACE_DIR_DEFAULT
 
 
@@ -54,6 +54,9 @@ class AgentRunConfig:
     # ── LLM 参数 ──
     temperature: float | None = None
     max_single_turn_output_tokens: int | None = None  # 单轮 LLM 回复的最大输出 token；传给 API 的 max_tokens
+    supports_thinking: bool = False  # 当前模型是否支持 Think Mode
+    think_mode: bool | None = None  # True/False 显式开关；None=不发送 thinking 参数
+    reasoning_effort: str | None = None  # low/high/max；仅 think 开启时使用
 
     # ── 引擎参数 ──
     max_steps: int = 60
@@ -67,9 +70,9 @@ class AgentRunConfig:
     context_trim_token_threshold: int = 0
 
     # ── 上下文卸载参数 ──
-    offload_threshold: int = 800
+    offload_threshold: int = 8000
     offload_summary_strategy: str = OffloadSummaryStrategy.TRUNCATE
-    offload_summary_chars: int = 200
+    offload_summary_chars: int = 600
 
     # ── Agent 级工具选择（保存的就是完整勾选结果）──
     tools: list[str] = field(default_factory=list)
